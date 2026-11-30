@@ -86,7 +86,7 @@ RETRY_LIMIT_FOR_CI_RETRY_SHARDS = 5
 # Pinned version of
 # https://chromium.googlesource.com/infra/infra/+/main/go/src/infra/cmd/mac_toolchain
 MAC_TOOLCHAIN_PACKAGE = 'infra/tools/mac_toolchain/${platform}'
-MAC_TOOLCHAIN_VERSION = 'git_revision:bc2eb815d4eb1d66007cc1f19dcbe57f59a76b2d'
+MAC_TOOLCHAIN_VERSION = 'git_revision:69b017921c0fb07ddc9781049d9d09a9948c7d1d'
 MAC_TOOLCHAIN_ROOT = '.'
 
 ALLOWED_RESULT_HANDLER_NAMES = ('default', 'layout tests', 'fake')
