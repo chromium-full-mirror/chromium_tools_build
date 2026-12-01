@@ -8,14 +8,17 @@ import functools
 
 from recipe_engine import recipe_api
 from recipe_engine.config_types import Path
+from PB.recipe_modules.build.pinlist import properties as properties_pb
 from RECIPE_MODULES.build import chromium_swarming
 from RECIPE_MODULES.depot_tools.bot_update.api import Result
+
+_Mode = properties_pb.InputProperties.Mode
 
 
 class PinlistApi(recipe_api.RecipeApi):
   def __init__(self, properties, *args, **kwargs):
     super().__init__(*args, **kwargs)
-    self._upload_pinlist = properties.upload_pinlist
+    self._mode = properties.mode
 
   @functools.cached_property
   def pinlist_dir(self) -> Path:
@@ -23,12 +26,18 @@ class PinlistApi(recipe_api.RecipeApi):
     return self.m.path.mkdtemp()
 
   @property
-  def upload_pinlist(self):
-    """Indicates the generated pinlist should be uploaded to CIPD.
+  def enabled(self) -> bool:
+    """Indicates the pinlist flow is enabled.
 
-    Used by chromium_tests.run_tests() to trigger the upload logic.
+    chromium_tests uses this to collect the pinlist that the tests generate
+    and, when mode is GENERATE_AND_UPLOAD, upload it to CIPD.
     """
-    return self._upload_pinlist
+    return self._mode != _Mode.DISABLED
+
+  @property
+  def upload_pinlist(self) -> bool:
+    """Indicates the generated pinlist should be uploaded to CIPD."""
+    return self._mode == _Mode.GENERATE_AND_UPLOAD
 
   @property
   def _branch(self):
@@ -72,6 +81,12 @@ class PinlistApi(recipe_api.RecipeApi):
     """
 
     with self.m.step.nest('processing generated pinlist') as presentation:
+      if self.upload_pinlist and self.m.tryserver.is_tryserver:
+        raise self.m.step.InfraFailure(
+          'Tryjobs must not upload pinlists. Set mode to GENERATE_ONLY in the '
+          '$build/pinlist properties of the builder.'
+        )
+
       pinlist_dir = self.pinlist_dir
       arch = self._get_arch()
       pinlist_name = 'pinlist.meta'
@@ -85,8 +100,8 @@ class PinlistApi(recipe_api.RecipeApi):
 
       if not self.upload_pinlist:
         return self.m.step.empty(
-          'skipping upload to CIPD for this generated pinlist as the '
-          'upload_pinlist property is not enabled'
+          'skipping upload to CIPD for this generated pinlist as pinlist '
+          f'mode is {_Mode.Name(self._mode)}'
         )
 
       pkg_def = self.m.cipd.PackageDefinition(

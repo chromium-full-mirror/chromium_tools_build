@@ -90,7 +90,8 @@ def RunSteps(
   )
 
   api.pinlist.process_pinlist_data(result)
-  api.pinlist.shard_merge()
+  if api.pinlist.enabled:
+    api.pinlist.shard_merge()
 
 
 def GenTests(api: recipe_test_api.RecipeTestApi):
@@ -101,7 +102,7 @@ def GenTests(api: recipe_test_api.RecipeTestApi):
       builder_group='chromium.perf',
       builder='android-go-wembley_webview-perf',
     ),
-    api.pinlist(upload_pinlist=True),
+    api.pinlist(mode=api.pinlist.Mode.GENERATE_AND_UPLOAD),
     api.platform('linux', 64),
     api.post_process(
       post_process.MustRun,
@@ -112,17 +113,73 @@ def GenTests(api: recipe_test_api.RecipeTestApi):
   )
 
   yield api.test(
-    'basic_skip_upload',
+    'disabled',
     api.chromium.ci_build(
       builder_group='chromium.perf',
       builder='android-go-wembley_webview-perf',
     ),
-    api.pinlist(upload_pinlist=False),
+    api.pinlist(mode=api.pinlist.Mode.DISABLED),
     api.platform('linux', 64),
     api.post_process(
       post_process.MustRunRE,
-      'processing generated pinlist.skipping upload to CIPD.*',
+      'processing generated pinlist.skipping upload to CIPD.*DISABLED.*',
     ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'generate_only',
+    api.chromium.ci_build(
+      builder_group='chromium.perf',
+      builder='android-go-wembley_webview-perf',
+    ),
+    api.pinlist(mode=api.pinlist.Mode.GENERATE_ONLY),
+    api.platform('linux', 64),
+    api.post_process(
+      post_process.MustRunRE,
+      'processing generated pinlist.skipping upload to CIPD.*GENERATE_ONLY.*',
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'processing generated pinlist.register'
+      ' chromium/android_webview/tools/pinlist/arm64',
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'tryjob_generate_only',
+    api.chromium.try_build(
+      builder_group='chromium.perf',
+      builder='android-go-wembley_webview-perf',
+    ),
+    api.pinlist(mode=api.pinlist.Mode.GENERATE_ONLY),
+    api.platform('linux', 64),
+    api.post_process(
+      post_process.MustRunRE,
+      'processing generated pinlist.skipping upload to CIPD.*GENERATE_ONLY.*',
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'tryjob_upload',
+    api.chromium.try_build(
+      builder_group='chromium.perf',
+      builder='android-go-wembley_webview-perf',
+    ),
+    api.pinlist(mode=api.pinlist.Mode.GENERATE_AND_UPLOAD),
+    api.platform('linux', 64),
+    api.post_process(
+      post_process.SummaryMarkdownRE,
+      'Tryjobs must not upload pinlists.*Set mode to GENERATE_ONLY.*',
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'processing generated pinlist.register'
+      ' chromium/android_webview/tools/pinlist/arm64',
+    ),
+    api.expect_status('INFRA_FAILURE'),
     api.post_process(post_process.DropExpectation),
   )
 
@@ -133,7 +190,7 @@ def GenTests(api: recipe_test_api.RecipeTestApi):
       builder_group='chromium.perf',
       builder='android-go-wembley_webview-perf',
     ),
-    api.pinlist(upload_pinlist=True),
+    api.pinlist(mode=api.pinlist.Mode.GENERATE_AND_UPLOAD),
     api.platform('linux', 32),
     api.post_process(post_process.SummaryMarkdownRE, 'Unsupported arch=.*'),
     api.expect_status('FAILURE'),
@@ -145,7 +202,7 @@ def GenTests(api: recipe_test_api.RecipeTestApi):
     api.chromium.ci_build(
       builder_group='chromium.perf', builder='android-builder-perf'
     ),
-    api.pinlist(upload_pinlist=True),
+    api.pinlist(mode=api.pinlist.Mode.GENERATE_AND_UPLOAD),
     api.platform('linux', 64),
     api.post_process(
       post_process.SummaryMarkdownRE, 'Unimplemented builder:.*'
@@ -161,7 +218,7 @@ def GenTests(api: recipe_test_api.RecipeTestApi):
       builder_group='chromium.perf',
       builder='android-go-wembley_webview-perf',
     ),
-    api.pinlist(upload_pinlist=True),
+    api.pinlist(mode=api.pinlist.Mode.GENERATE_AND_UPLOAD),
     api.platform('linux', 64),
     api.post_process(post_process.SummaryMarkdownRE, 'Pinlist not found at.*'),
     api.expect_status('FAILURE'),
@@ -174,9 +231,27 @@ def GenTests(api: recipe_test_api.RecipeTestApi):
       builder_group='chromium.perf',
       builder='android-go-wembley_webview-perf',
     ),
-    api.pinlist(upload_pinlist=True),
+    api.pinlist(mode=api.pinlist.Mode.GENERATE_AND_UPLOAD),
     api.platform('linux', 64),
     api.post_process(post_process.SummaryMarkdownRE, 'Missing ref.*'),
     api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'branch_ref',
+    api.chromium.ci_build(
+      builder_group='chromium.perf',
+      builder='android-go-wembley_webview-perf',
+      git_ref='refs/branch-heads/4103',
+    ),
+    api.pinlist(mode=api.pinlist.Mode.GENERATE_AND_UPLOAD),
+    api.platform('linux', 64),
+    api.post_process(
+      post_process.StepCommandContains,
+      'processing generated pinlist.register'
+      ' chromium/android_webview/tools/pinlist/arm64',
+      ['-ref', 'latest-4103'],
+    ),
     api.post_process(post_process.DropExpectation),
   )

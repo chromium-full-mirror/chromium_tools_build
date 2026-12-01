@@ -3920,9 +3920,18 @@ class ChromiumTestsApi(recipe_api.RecipeApi):
         assert update_result is not None
         self.m.orderfile.process_orderfile_data(source_dir, update_result)
 
-      if self.m.pinlist.upload_pinlist:
+      if self.m.pinlist.enabled:
         assert update_result is not None
-        self.m.pinlist.process_pinlist_data(update_result)
+        if (
+          test_failure_summary
+          and test_failure_summary.status != common_pb.SUCCESS
+        ):
+          self.m.step.empty(
+            'skipping pinlist upload',
+            step_text='The pinlist is not uploaded since generation failed.',
+          )
+        else:
+          self.m.pinlist.process_pinlist_data(update_result)
 
       test_success = True
       if test_failure_summary:

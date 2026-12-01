@@ -2821,7 +2821,7 @@ class SwarmingTest(Test, AbstractSwarmingTest):
 
     merge = self.spec.merge
     using_pgo = self.api.m.chromium_tests.m.pgo.using_pgo
-    if self.api.m.pinlist.upload_pinlist:
+    if self.api.m.pinlist.enabled:
       merge = self.api.m.pinlist.shard_merge()
     elif self.isolate_profile_data or using_pgo:
       # Targets built with 'use_clang_coverage' or 'use_clang_profiling' (also

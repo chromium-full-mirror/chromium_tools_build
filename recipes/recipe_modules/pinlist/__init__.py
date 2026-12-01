@@ -15,6 +15,7 @@ from RECIPE_MODULES.build import (  # noqa: E402
   chromium,
   chromium_checkout,
 )
+from RECIPE_MODULES.depot_tools import tryserver  # noqa: E402
 from RECIPE_MODULES.recipe_engine import (  # noqa: E402
   bcid_reporter,
   buildbucket,
@@ -31,6 +32,7 @@ from RECIPE_MODULES.recipe_engine import (  # noqa: E402
 class DEPS(RecipeScriptApi):
   chromium: chromium.API
   chromium_checkout: chromium_checkout.API
+  tryserver: tryserver.API
   bcid_reporter: bcid_reporter.API
   buildbucket: buildbucket.API
   cipd: cipd.API

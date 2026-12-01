@@ -7,6 +7,18 @@ syntax = "proto3";
 package recipe_modules.build.pinlist;
 
 message InputProperties {
-  // Determines whether to run the cipd upload flow for pinlist.
-  bool upload_pinlist = 1;
+  reserved 1;
+  reserved "upload_pinlist";
+
+  enum Mode {
+    // Pinlist flow is disabled.
+    DISABLED = 0;
+    // Collect the generated pinlist without uploading it to CIPD.
+    GENERATE_ONLY = 1;
+    // Collect the generated pinlist and upload it to CIPD.
+    GENERATE_AND_UPLOAD = 2;
+  }
+
+  // Controls whether and how generated pinlists are processed.
+  Mode mode = 2;
 }

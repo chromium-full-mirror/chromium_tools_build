@@ -1557,51 +1557,86 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
 
+  def pinlist_ci_build(**builder_config_kwargs):
+    """Returns test data for a CI builder that uploads pinlists."""
+    return (
+      api.chromium.ci_build(
+        builder_group='fake-group', builder='fake-webview-builder'
+      )
+      + ctbc_api.properties(
+        ctbc_api.properties_assembler_for_ci_builder(
+          builder_group='fake-group',
+          builder='fake-webview-builder',
+          builder_spec=ctbc.BuilderSpec.create(
+            gclient_config='chromium',
+            chromium_config='chromium',
+            chromium_config_kwargs={
+              'TARGET_ARCH': 'arm',
+              'TARGET_BITS': 64,
+            },
+          ),
+          **builder_config_kwargs,
+        ).assemble()
+      )
+      + api.properties(
+        swarm_hashes={
+          'performance_test_suite': (
+            '[dummy hash for performance_test_suite/size]'
+          )
+        },
+      )
+      + api.pinlist(mode=api.pinlist.Mode.GENERATE_AND_UPLOAD)
+      + api.platform('linux', 64)
+      + api.chromium_tests.read_targets_spec(
+        'fake-group',
+        {
+          'fake-webview-builder': {
+            'isolated_scripts': [
+              {
+                'name': 'performance_test_suite',
+                'isolate_profile_data': True,
+                'test': 'performance_test_suite',
+                'swarming': {
+                  'dimensions': {
+                    'os': 'Linux',
+                  },
+                },
+              }
+            ],
+          },
+        },
+      )
+    )
+
   yield api.test(
     'pinlist_ci_bots',
-    api.chromium.ci_build(
-      builder_group='fake-group', builder='fake-webview-builder'
+    pinlist_ci_build(),
+    api.post_process(post_process.MustRun, 'processing generated pinlist'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'pinlist_ci_bots_tests_failed',
+    pinlist_ci_build(),
+    api.chromium_tests.gen_swarming_and_rdb_results(
+      'performance_test_suite', '', failures=['Test.One']
     ),
-    ctbc_api.properties(
-      ctbc_api.properties_assembler_for_ci_builder(
-        builder_group='fake-group',
-        builder='fake-webview-builder',
-        builder_spec=ctbc.BuilderSpec.create(
-          gclient_config='chromium',
-          chromium_config='chromium',
-          chromium_config_kwargs={
-            'TARGET_ARCH': 'arm',
-            'TARGET_BITS': 64,
-          },
-        ),
-      ).assemble()
+    api.post_process(post_process.MustRun, 'skipping pinlist upload'),
+    api.post_process(post_process.DoesNotRun, 'processing generated pinlist'),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'pinlist_ci_bots_tests_passed_on_retry',
+    pinlist_ci_build(retry_failed_shards=True),
+    api.chromium_tests.gen_swarming_and_rdb_results(
+      'performance_test_suite', '', failures=['Test.One']
     ),
-    api.properties(
-      swarm_hashes={
-        'performance_test_suite': '[dummy hash for performance_test_suite/size]'
-      },
-    ),
-    api.pinlist(upload_pinlist=True),
-    api.platform('linux', 64),
-    api.chromium_tests.read_targets_spec(
-      'fake-group',
-      {
-        'fake-webview-builder': {
-          'isolated_scripts': [
-            {
-              'name': 'performance_test_suite',
-              'isolate_profile_data': True,
-              'test': 'performance_test_suite',
-              'swarming': {
-                'dimensions': {
-                  'os': 'Linux',
-                },
-              },
-            }
-          ],
-        },
-      },
+    api.post_process(
+      post_process.MustRun, 'performance_test_suite (retry shards)'
     ),
     api.post_process(post_process.MustRun, 'processing generated pinlist'),
+    api.post_process(post_process.DoesNotRun, 'skipping pinlist upload'),
     api.post_process(post_process.DropExpectation),
   )
