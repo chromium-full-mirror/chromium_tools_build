@@ -68,6 +68,8 @@ def RunSteps(api: DEPS):
     api.path.mock_add_paths(
       api.path.join('out', 'Release', 'siso_metrics.json')
     )
+    for mock_file in api.properties.get('mock_ninja_files', []):
+      api.path.mock_add_paths(api.path.join('out', 'Release', mock_file))
     api.siso.check_version(source_dir)
     if ensure_weights_platform := api.properties.get('ensure_weights_platform'):
       api.siso.ensure_weights(ensure_weights_platform)
@@ -657,6 +659,76 @@ def GenTests(api: TEST_DEPS):
         '-ensure-file',
         'build/siso/experimental/weights version:stage1-v3-reordered-rules',
       ],
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'report_content_type',
+    api.properties(
+      build_command=['ninja', '-C', 'out/Release'],
+      mock_ninja_files=[
+        'siso.INFO',
+        'siso_build.pprof',
+        '.siso_deps',
+        '.siso_fs_state',
+        '.siso_fs_state.0',
+        'siso_cpu.prof',
+        'siso_mem.prof',
+        'siso_block.prof',
+        'siso_mutex.prof',
+      ],
+    ),
+    api.siso.properties(profile_mode='local'),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload siso.INFO',
+      ['-h', 'Content-Type:text/plain; charset=utf-8'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload siso_metrics.json',
+      ['-h', 'Content-Type:text/plain; charset=utf-8'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload siso_build.pprof',
+      ['-h', 'Content-Type:application/octet-stream'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload .siso_deps',
+      ['-h', 'Content-Type:application/octet-stream'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload .siso_fs_state',
+      ['-h', 'Content-Type:application/octet-stream'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload .siso_fs_state.0',
+      ['-h', 'Content-Type:application/octet-stream'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload siso_cpu.prof',
+      ['-h', 'Content-Type:application/octet-stream'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload siso_mem.prof',
+      ['-h', 'Content-Type:application/octet-stream'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload siso_block.prof',
+      ['-h', 'Content-Type:application/octet-stream'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload siso_mutex.prof',
+      ['-h', 'Content-Type:application/octet-stream'],
     ),
     api.post_process(post_process.DropExpectation),
   )

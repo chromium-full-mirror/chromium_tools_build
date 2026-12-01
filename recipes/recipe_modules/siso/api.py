@@ -28,6 +28,27 @@ _MISSING_DEPS = 'Missing-Deps'
 _WEIGHTS_CIPD_PACKAGE = 'build/siso/experimental/weights'
 _DEFAULT_WEIGHTS_VERSION = 'version:stage1-v3-reordered-rules'
 
+_BINARY_REPORT_FILES = frozenset(
+  {
+    '.siso_deps',
+    '.siso_fs_state',
+    '.siso_fs_state.0',
+  }
+)
+_BINARY_REPORT_SUFFIXES = (
+  '.pprof',
+  '.prof',
+)
+
+
+def _report_content_type(filename: str) -> str:
+  if filename in _BINARY_REPORT_FILES or filename.endswith(
+    _BINARY_REPORT_SUFFIXES
+  ):
+    return 'application/octet-stream'
+  return 'text/plain; charset=utf-8'
+
+
 # Resource usage format for time command.
 # See also the documents of time and getrusage:
 # https://www.man7.org/linux/man-pages/man1/time.1.html#:~:text=U%0A%20%20%20%20%20%20%20%20%20%20%20sys%20%25S-,The%20format%20string,-The%20format%20is
@@ -427,21 +448,24 @@ class SisoApi(recipe_api.RecipeApi):
             abs_path = self.m.path.abspath(self.m.path.join(ninja_dir, file))
             if not self.m.path.exists(abs_path):
               continue
-            self.m.futures.spawn(
-              self.m.gsutil.upload,
-              abs_path,
-              _GS_BUCKET,
-              # gs_foldername should end with '/' to avoid
-              # storage.objects.list API call in gsutil.
-              gs_foldername + '/',
-              # Applies gzip transport encoding.
-              args=['-J'],
-              # Set text/plain for browser to detect the file type.
-              metadata={'Content-Type': 'text/plain; charset=utf-8'},
-              name='upload ' + file,
-              infra_step=True,
-              # Do not stop build due to a report upload failure.
-              raise_on_failure=False,
+            futures.append(
+              self.m.futures.spawn(
+                self.m.gsutil.upload,
+                abs_path,
+                _GS_BUCKET,
+                # gs_foldername should end with '/' to avoid
+                # storage.objects.list API call in gsutil.
+                gs_foldername + '/',
+                # Applies gzip transport encoding.
+                args=['-J'],
+                # Set text/plain for browser to detect text files and
+                # application/octet-stream for binary files.
+                metadata={'Content-Type': _report_content_type(file)},
+                name='upload ' + file,
+                infra_step=True,
+                # Do not stop build due to a report upload failure.
+                raise_on_failure=False,
+              )
             )
 
           self.m.futures.wait(futures)
