@@ -732,3 +732,48 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(post_process.DropExpectation),
   )
+
+  yield api.test(
+    'win_exit_hang_upload',
+    api.platform('win', 64),
+    api.properties(
+      build_command=['ninja', '-C', 'out/Release'],
+      mock_ninja_files=['siso_exit_hang.dmp'],
+    ),
+    api.siso.properties(
+      profile_mode='cloud',
+      experiments=['exit-observer'],
+    ),
+    api.step_data('compile', retcode=124),
+    api.post_process(
+      post_process.StepEnvContains,
+      'compile',
+      {'SISO_EXPERIMENTS': 'exit-observer'},
+    ),
+    api.post_process(post_process.StepFailure, 'compile'),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload siso_exit_hang.dmp',
+      ['-h', 'Content-Type:application/octet-stream'],
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'non_win_no_exit_hang_upload',
+    api.platform('linux', 64),
+    api.properties(
+      build_command=['ninja', '-C', 'out/Release'],
+      mock_ninja_files=['siso_exit_hang.dmp'],
+    ),
+    api.siso.properties(
+      profile_mode='cloud',
+      experiments=['exit-observer'],
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'upload siso reports.gsutil upload siso_exit_hang.dmp',
+    ),
+    api.post_process(post_process.DropExpectation),
+  )

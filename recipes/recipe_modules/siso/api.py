@@ -36,6 +36,7 @@ _BINARY_REPORT_FILES = frozenset(
   }
 )
 _BINARY_REPORT_SUFFIXES = (
+  '.dmp',
   '.pprof',
   '.prof',
 )
@@ -442,6 +443,11 @@ class SisoApi(recipe_api.RecipeApi):
                 'siso_mutex.prof',
               ]
             )
+
+          if self.m.platform.is_win:
+            # Windows minidump written by Siso's exit-observer experiment
+            # (`SISO_EXPERIMENTS=exit-observer`, crbug.com/360961799).
+            files.append('siso_exit_hang.dmp')
 
           futures = []
           for file in files:
