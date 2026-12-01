@@ -1926,6 +1926,9 @@ class ChromiumTestsApi(recipe_api.RecipeApi):
           task.source_dir, task.update_result
         )
 
+      if self.m.pinlist.enabled:
+        self.m.pinlist.process_pinlist_data(task.update_result)
+
       # Exit without retries if there were invalid tests or if all tests passed
       if invalid_test_suites or not failing_test_suites:
         self.summarize_test_failures(task.test_suites)

@@ -58,6 +58,7 @@ from RECIPE_MODULES.build import (
   flakiness,
   orderfile,
   pgo,
+  pinlist,
   profiles,
   test_utils,
 )
@@ -97,6 +98,7 @@ class DEPS(RecipeScriptApi):
   orderfile: orderfile.API
   path: path.API
   pgo: pgo.API
+  pinlist: pinlist.API
   platform: platform.API
   profiles: profiles.API
   properties: properties.API
@@ -124,6 +126,7 @@ class TEST_DEPS(RecipeTestApi):
   orderfile: orderfile.TEST_API
   path: path.TEST_API
   pgo: pgo.TEST_API
+  pinlist: pinlist.TEST_API
   platform: platform.TEST_API
   properties: properties.TEST_API
   raw_io: raw_io.TEST_API
@@ -196,6 +199,7 @@ def RunSteps(api: RecipeApi):
     api.profiles.profile_dir().joinpath(api.pgo.TEMP_PROFDATA_FILENAME)
   )
   api.path.mock_add_paths(api.profiles.profile_dir().joinpath('orderfile.out'))
+  api.path.mock_add_paths(api.pinlist.pinlist_dir.joinpath('pinlist.meta'))
 
   api.chromium_swarming.set_default_dimension('os', 'Linux')
   builder_id, builder_config = (
@@ -1452,6 +1456,98 @@ def GenTests(api: RecipeTestApi):
     api.post_process(
       post_process.DoesNotRunRE, '.*uploading generated orderfile to CIPD'
     ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  def pinlist_try_build(
+    *,
+    mode=api.pinlist.Mode.GENERATE_ONLY,
+  ):
+    """Returns test data for a trybot that generates pinlists."""
+    return (
+      api.chromium_tests_builder_config.try_build(
+        builder_group='pinlist-try-group',
+        builder='pinlist-try-builder',
+        builder_db=ctbc.BuilderDatabase.create(
+          {
+            'pinlist-group': {
+              'pinlist-builder': ctbc.BuilderSpec.create(
+                android_config='base_config',
+                chromium_config='android',
+                chromium_config_kwargs={
+                  'BUILD_CONFIG': 'Release',
+                  'TARGET_ARCH': 'arm',
+                  'TARGET_BITS': 64,
+                  'TARGET_PLATFORM': 'android',
+                },
+                gclient_config='chromium',
+                gclient_apply_config=['android'],
+                simulation_platform='linux',
+              ),
+            },
+          }
+        ),
+        try_db=ctbc.TryDatabase.create(
+          {
+            'pinlist-try-group': {
+              'pinlist-try-builder': ctbc.TrySpec.create_for_single_mirror(
+                'pinlist-group', 'pinlist-builder'
+              ),
+            },
+          }
+        ),
+      )
+      + api.properties(
+        swarm_hashes={
+          'performance_test_suite': (
+            '[dummy hash for performance_test_suite/size]'
+          )
+        },
+      )
+      + api.pinlist(mode=mode)
+      + api.platform('linux', 64)
+      + api.chromium_tests.read_targets_spec(
+        'pinlist-group',
+        {
+          'pinlist-builder': {
+            'isolated_scripts': [
+              {
+                'name': 'performance_test_suite',
+                'test': 'performance_test_suite',
+                'swarming': {},
+              }
+            ],
+          },
+        },
+      )
+    )
+
+  yield api.test(
+    'pinlist_trybot',
+    pinlist_try_build(),
+    api.post_process(
+      post_process.MustRunRE,
+      'processing generated pinlist.skipping upload to CIPD.*GENERATE_ONLY.*',
+    ),
+    api.post_process(
+      post_process.DoesNotRunRE, 'processing generated pinlist.register.*'
+    ),
+    api.post_process(post_process.MustRun, 'record test suite statuses'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'pinlist_trybot_upload_mode',
+    pinlist_try_build(mode=api.pinlist.Mode.GENERATE_AND_UPLOAD),
+    api.post_process(
+      post_process.SummaryMarkdownRE,
+      'Tryjobs must not upload pinlists.*Set mode to GENERATE_ONLY.*',
+    ),
+    api.post_process(
+      post_process.DoesNotRunRE, 'processing generated pinlist.register.*'
+    ),
+    api.post_process(post_process.DoesNotRun, 'record test suite statuses'),
+    api.expect_status('INFRA_FAILURE'),
     api.post_process(post_process.DropExpectation),
   )
 
