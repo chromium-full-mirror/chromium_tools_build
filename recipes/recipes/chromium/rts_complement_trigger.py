@@ -1,15 +1,16 @@
 # Copyright 2026 The Chromium Authors
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
-"""Launches chromium/rts_complement_runner builds for recent CQ builds.
+"""Runs chromium/rts_complement_runner builds for the previous day's CQ builds.
 
-Finds the CQ builds of the allowlisted builders from the previous MTV calendar
-day that ran RTS-filtered tests and archived RTS complement command lines,
-skips CQ builds already covered by a completed (SUCCESS or FAILURE) runner
-build, queries
-Gerrit to prioritize submitted patchsets, and runs up to
-`MAX_CONCURRENT_BUILDS` runner builds at a time (retrying once on
-`INFRA_FAILURE`).
+Runs once per night as a single long-running build. Finds the CQ builds from
+the previous MTV calendar day where RTS skipped tests, skips CQ builds already
+covered by a completed (SUCCESS or FAILURE) runner build, and queues the newest
+build per patchset, submitted patchsets first (queried in Gerrit) and builders
+interleaved round-robin. Then it runs up to `MAX_CONCURRENT_BUILDS` runner
+builds at a time, at most `MAX_CONCURRENT_PER_OS` per OS (retrying once on an
+`INFRA_FAILURE` that didn't time out), until the queue is empty or it's
+`deadline_hour` MTV.
 
 Each runner gets its CQ orchestrator build ID (`cq_build_id`) and the CQ
 build's `$bootstrap/properties` so the polymorphic runner can bootstrap the
@@ -21,7 +22,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import datetime
+import hashlib
 import itertools
+import json
 from typing import Any
 
 from google.protobuf import json_format, timestamp_pb2
@@ -51,13 +54,59 @@ from RECIPE_MODULES.recipe_engine import (
 
 PROPERTIES = InputProperties
 
-BUILD_LIMIT = 5
+
+class _USPacific(datetime.tzinfo):
+  """America/Los_Angeles since 2007, as recipes can't use zoneinfo."""
+
+  @staticmethod
+  def _dst_range(year: int) -> tuple[datetime.datetime, datetime.datetime]:
+    """Returns the PST start and end of DST, 02:00 PST to 02:00 PDT."""
+    # The 2nd Sunday of March and the 1st Sunday of November.
+    march = datetime.datetime(year, 3, 8, 2)
+    november = datetime.datetime(year, 11, 1, 1)
+    return (
+      march + datetime.timedelta(days=6 - march.weekday()),
+      november + datetime.timedelta(days=6 - november.weekday()),
+    )
+
+  def utcoffset(self, dt: datetime.datetime) -> datetime.timedelta:
+    start, end = self._dst_range(dt.year)
+    # Like zoneinfo, fold 0 is PDT for a repeated time and PST for a skipped
+    # one.
+    pst = dt.replace(tzinfo=None) - datetime.timedelta(hours=1 - dt.fold)
+    return datetime.timedelta(hours=-7 if start <= pst < end else -8)
+
+  def fromutc(self, dt: datetime.datetime) -> datetime.datetime:
+    pst = dt - datetime.timedelta(hours=8)
+    start, end = self._dst_range(pst.year)
+    naive_pst = pst.replace(tzinfo=None)
+    if start <= naive_pst < end:
+      return pst + datetime.timedelta(hours=1)
+    # The hour after DST ends repeats the last hour of PDT.
+    return pst.replace(
+      fold=int(end <= naive_pst < end + datetime.timedelta(hours=1))
+    )
+
+
+# Runners fail (FAILURE) on false acceptances, so both SUCCESS and FAILURE mean
+# the complement tests ran.
+COMPLETED_RUNNER_STATUSES = (common_pb.SUCCESS, common_pb.FAILURE)
 CQ_BUCKET = 'try'
+# MTV hour (America/Los_Angeles) after which no runners are launched, before
+# the CQ peak.
+DEADLINE_HOUR = 7
 GERRIT_BATCH_SIZE = 100
 LOOKBACK_HOURS = 24
+# Stops reading a builder after this many consecutive ineligible CQ builds.
+MAX_BUILDER_SKIPS = 10
 MAX_CONCURRENT_BUILDS = 5
+MAX_CONCURRENT_PER_OS = 2
+# Stops launching runners after this many Buildbucket get errors.
+MAX_READ_ERRORS = 10
 MAX_RETRIES = 1
-MTV_TZ = datetime.timezone(datetime.timedelta(hours=-8))
+# Keeps the summary below recipe_engine's 4000 byte limit.
+MAX_SUMMARY_ITEMS = 20
+MTV_TZ = _USPacific()
 # Mirrors LUCI CV's EquivalentPatchsetRange (cv/internal/gerrit/equi.go).
 NO_CODE_CHANGE_KINDS = frozenset(
   {
@@ -68,22 +117,20 @@ NO_CODE_CHANGE_KINDS = frozenset(
     'TRIVIAL_REBASE_WITH_MESSAGE_UPDATE',
   }
 )
+# Target platforms whose Swarming tests run on another host OS's bot pool.
+PLATFORM_OS_POOL = {
+  'chromeos': 'linux',
+  'fuchsia': 'linux',
+  'ios': 'mac',
+}
 RTS_COMPLEMENT_VARIANT = 'rts_complement'
-SEARCH_LIMIT = 200
+# Caps a day's Buildbucket search; hitting it fails the build so we raise it.
+SEARCH_LIMIT = 50000
 RUNNER_BUILDER = 'rts-complement-runner'
 RUNNER_RECIPE = 'chromium/rts_complement_runner'
 # Added to the template builder's priority under led, higher means less
 # important.
 LED_PRIORITY_ADJUSTMENT = 20
-# The CQ builders where RTS actively skips tests (enable_rts_filtering).
-# Temporary hardcoded list; in subsequent CLs this will be obtained dynamically.
-DEFAULT_BUILDERS = (
-  'win-rel',
-  'mac-rel',
-  'android-x64-rel',
-  'android-x86-rel',
-  'android-desktop-x64-rel',
-)
 
 
 @dataclass
@@ -103,20 +150,35 @@ class TEST_DEPS(RecipeTestApi):
   chromium_orchestrator: chromium_orchestrator.TEST_API
   gerrit: gerrit.TEST_API
   properties: properties.TEST_API
+  time: time.TEST_API
 
 
-def _cq_time_range(api: DEPS, lookback_hours: int) -> common_pb.TimeRange:
-  """Returns the `[00:00 MTV - lookback_hours, 00:00 MTV)` time range."""
-  end = int(
-    api.time.utcnow()
-    .replace(tzinfo=datetime.timezone.utc)
-    .astimezone(MTV_TZ)
-    .replace(hour=0, minute=0, second=0, microsecond=0)
-    .timestamp()
+def _cq_time_range(
+  api: DEPS, lookback_hours: int, deadline_hour: int
+) -> tuple[common_pb.TimeRange, int]:
+  """Returns the `[00:00 MTV - lookback_hours, 00:00 MTV)` range and deadline.
+
+  The deadline is today's `deadline_hour` MTV as a Unix timestamp, so a late or
+  re-run trigger doesn't run into the CQ peak. Fails if it already passed.
+  """
+  now = api.time.utcnow().replace(tzinfo=datetime.timezone.utc)
+  midnight = now.astimezone(MTV_TZ).replace(
+    hour=0, minute=0, second=0, microsecond=0, fold=0
   )
-  return common_pb.TimeRange(
-    start_time=timestamp_pb2.Timestamp(seconds=end - lookback_hours * 3600),
-    end_time=timestamp_pb2.Timestamp(seconds=end),
+  deadline = int(midnight.replace(hour=deadline_hour).timestamp())
+  if now.timestamp() >= deadline:
+    raise api.step.StepFailure(
+      'deadline_hour already passed, no runners launched'
+    )
+  # Wall-clock arithmetic, so 24 hours is the previous calendar day, 23 or 25
+  # hours long across a DST change, with no gap or overlap.
+  start = midnight - datetime.timedelta(hours=lookback_hours)
+  return (
+    common_pb.TimeRange(
+      start_time=timestamp_pb2.Timestamp(seconds=int(start.timestamp())),
+      end_time=timestamp_pb2.Timestamp(seconds=int(midnight.timestamp())),
+    ),
+    deadline,
   )
 
 
@@ -126,42 +188,36 @@ def _find_cq_builds(
   lookback_hours: int,
   cq_time_range: common_pb.TimeRange,
   search_limit: int,
-) -> dict[str, list[build_pb.Build]]:
-  """Finds the SUCCESS CQ builds of `builders` in the lookback window.
+) -> list[build_pb.Build]:
+  """Finds the SUCCESS CQ builds where RTS skipped tests, newest first.
 
-  Returns `{'win-rel': [Build(id=..., ...), ...], ...}`, newest first.
+  Searches every builder of `CQ_BUCKET` unless `builders` is set. Only reads
+  what's needed to dedupe and prioritize the builds, the properties are read
+  in `_read_cq_build()` for the builds that get a runner.
   """
   tags = api.buildbucket.tags(
     user_agent='cq', cq_experimental='false', rts_was_used='true'
   )
-  with api.step.nest(f'find CQ builds from last {lookback_hours} hours'):
-    return {
-      builder: api.buildbucket.search_with_multiple_predicates(
-        [
-          builds_service_pb.BuildPredicate(
-            builder=dict(
-              project=api.buildbucket.build.builder.project,
-              bucket=CQ_BUCKET,
-              builder=builder,
-            ),
-            status=common_pb.SUCCESS,
-            tags=tags,
-            create_time=cq_time_range,
-          )
-        ],
-        limit=search_limit,
-        step_name=f'search {builder}',
-        report_build=False,
-        fields={
-          'id',
-          'builder',
-          'input.gerrit_changes',
-          'input.properties',
-          'output.properties',
-        },
+  project = api.buildbucket.build.builder.project
+  # Empty builders is the default: search every builder in CQ_BUCKET.
+  builder_ids = [
+    dict(project=project, bucket=CQ_BUCKET, builder=b) for b in builders
+  ] or [dict(project=project, bucket=CQ_BUCKET)]
+  return api.buildbucket.search_with_multiple_predicates(
+    [
+      builds_service_pb.BuildPredicate(
+        builder=builder_id,
+        status=common_pb.SUCCESS,
+        tags=tags,
+        create_time=cq_time_range,
       )
-      for builder in builders
-    }
+      for builder_id in builder_ids
+    ],
+    limit=search_limit,
+    step_name=f'find CQ builds from last {lookback_hours} hours',
+    report_build=False,
+    fields={'id', 'builder', 'input.gerrit_changes'},
+  )
 
 
 def _find_covered_cq_build_ids(
@@ -179,12 +235,10 @@ def _find_covered_cq_build_ids(
   )
   runner_builds = api.buildbucket.search_with_multiple_predicates(
     [
-      # Runners fail (FAILURE) on false acceptances, so both SUCCESS and
-      # FAILURE mean the complement tests ran.
       builds_service_pb.BuildPredicate(
         builder=builder, status=status, create_time=create_time
       )
-      for status in (common_pb.SUCCESS, common_pb.FAILURE)
+      for status in COMPLETED_RUNNER_STATUSES
     ],
     limit=search_limit,
     step_name='find covered CQ builds',
@@ -199,28 +253,34 @@ def _find_covered_cq_build_ids(
   return covered_ids
 
 
-def _has_rts_complement(build: build_pb.Build) -> bool:
-  """Returns True if the CQ build archived RTS complement command lines."""
-  output_properties = json_format.MessageToDict(build.output.properties)
-  return RTS_COMPLEMENT_VARIANT in output_properties.get(
-    'swarming_command_lines_variant_digests', {}
+def _read_cq_build(api: DEPS, build_id: int) -> build_pb.Build | None:
+  """Reads a CQ build, or returns None if a runner can't use it."""
+  build = api.buildbucket.get(
+    build_id,
+    step_name='read CQ build',
+    fields={
+      'id',
+      'input.gerrit_changes',
+      'input.properties',
+      'output.properties',
+    },
   )
-
-
-def _eligible_builds(
-  builds: Sequence[build_pb.Build],
-) -> tuple[list[build_pb.Build], list[int]]:
-  """Returns single-CL builds with RTS complement, newest per patchset."""
-  unique: dict[tuple[str, int, int], build_pb.Build] = {}
-  missing_complement: list[int] = []
-  for b in builds:
-    if not _has_rts_complement(b):
-      missing_complement.append(b.id)
-      continue
-    if len(b.input.gerrit_changes) == 1:
-      cl = b.input.gerrit_changes[0]
-      unique.setdefault((cl.host, cl.change, cl.patchset), b)
-  return list(unique.values()), missing_complement
+  output_properties = json_format.MessageToDict(build.output.properties)
+  evaluation_status = output_properties.get('rts_evaluation_status')
+  digests = (
+    output_properties.get('swarming_command_lines_variant_digests') or {}
+  )
+  if RTS_COMPLEMENT_VARIANT not in digests:
+    reason = f'missing {RTS_COMPLEMENT_VARIANT}'
+  # The runner needs the RTS evaluation results of the CQ build.
+  elif evaluation_status != 'SUCCESS':
+    reason = f'rts_evaluation_status: {evaluation_status}'
+  else:
+    return build
+  presentation = api.step.active_result.presentation
+  presentation.status = api.step.FAILURE
+  presentation.step_text = f'skipped, {reason}'
+  return None
 
 
 def _find_submitted_build_ids(
@@ -275,36 +335,38 @@ def _find_submitted_build_ids(
 
 def _select_cq_builds(
   api: DEPS,
-  builds_by_builder: Mapping[str, Sequence[build_pb.Build]],
+  builds: Sequence[build_pb.Build],
   covered_ids: set[int],
-  limit: int,
 ) -> tuple[list[build_pb.Build], set[int]]:
-  """Selects up to `limit` uncovered CQ builds with RTS complement.
+  """Returns the uncovered CQ builds in launch order.
 
   Keeps the newest build per `(host, change, patchset)` on each builder,
-  filters out `covered_ids`, queries Gerrit to prioritize builds whose
-  patchset was submitted (`submitted_ids`), and interleaves builders
-  round-robin.
+  filters out `covered_ids`, and queries Gerrit to put builds whose patchset
+  was submitted (`submitted_ids`) first. Each builder's builds are ordered by
+  build ID hash so the runners sample the whole day, and builders are
+  interleaved round-robin.
   """
-  builder_queues: list[list[build_pb.Build]] = []
-  uncovered_builds: list[build_pb.Build] = []
-  missing_complement: list[int] = []
-  found = 0
-  with_complement = 0
-
-  for builds in builds_by_builder.values():
-    found += len(builds)
-    eligible, missing = _eligible_builds(builds)
-    missing_complement.extend(missing)
-    with_complement += len(eligible)
-
-    uncovered = [b for b in eligible if b.id not in covered_ids]
-    builder_queues.append(uncovered)
-    uncovered_builds.extend(uncovered)
+  unique: dict[str, dict[tuple[str, int, int], build_pb.Build]] = {}
+  for b in builds:
+    if len(b.input.gerrit_changes) == 1:
+      cl = b.input.gerrit_changes[0]
+      unique.setdefault(b.builder.builder, {}).setdefault(
+        (cl.host, cl.change, cl.patchset), b
+      )
+  builder_queues = [
+    [b for b in unique[builder].values() if b.id not in covered_ids]
+    for builder in sorted(unique)
+  ]
+  uncovered_builds = [b for queue in builder_queues for b in queue]
 
   submitted_ids = _find_submitted_build_ids(api, uncovered_builds)
   for queue in builder_queues:
-    queue.sort(key=lambda b: b.id not in submitted_ids)
+    queue.sort(
+      key=lambda b: (
+        b.id not in submitted_ids,
+        hashlib.sha256(str(b.id).encode()).digest(),
+      )
+    )
 
   round_robin = [
     b
@@ -315,22 +377,16 @@ def _select_cq_builds(
   selected = sorted(
     round_robin,
     key=lambda b: b.id not in submitted_ids,
-  )[:limit]
+  )
 
-  select_step = api.step.empty(
+  api.step.empty(
     'select CQ builds',
     step_text=(
-      f'{found} found, {with_complement} with RTS complement, '
-      f'{len(uncovered_builds)} uncovered ({len(submitted_ids)} submitted), '
-      f'{len(selected)} selected'
+      f'{len(builds)} found on {len(unique)} builders '
+      f'({", ".join(sorted(unique))}), '
+      f'{len(selected)} uncovered patchsets ({len(submitted_ids)} submitted)'
     ),
   )
-  if missing_complement:
-    select_step.presentation.status = api.step.FAILURE
-    missing_ids = ', '.join(str(i) for i in missing_complement)
-    select_step.presentation.step_text += (
-      f' (missing {RTS_COMPLEMENT_VARIANT}: {missing_ids})'
-    )
   return selected, submitted_ids
 
 
@@ -347,61 +403,199 @@ def _run_runner(
   api: DEPS,
   cq_build: build_pb.Build,
   submitted: bool,
+  deadline: int,
 ) -> int | None:
-  """Triggers, collects, and retries on infra failure one runner build."""
-  with api.step.nest(f'trigger {cq_build.builder.builder} ({cq_build.id})'):
-    for attempt in range(1, 2 + MAX_RETRIES):
-      try:
-        if api.led.launched_by_led:
-          led_result = (
-            api.chromium_orchestrator.trigger_led_recipe_bundled_build(
-              priority=LED_PRIORITY_ADJUSTMENT,
-              builder=RUNNER_BUILDER,
-              properties={
-                **_runner_properties(cq_build),
-                'recipe': RUNNER_RECIPE,
-              },
-              gerrit_change=cq_build.input.gerrit_changes[0],
-            )
-          )
-          build_id = led_result.launch_result.build_id
-        else:
-          req = api.buildbucket.schedule_request(
-            builder=RUNNER_BUILDER,
-            properties=_runner_properties(cq_build),
-            gerrit_changes=[cq_build.input.gerrit_changes[0]],
-            tags=api.buildbucket.tags(
-              **{
-                'hide-in-gerrit': 'pointless',
-                'skip-retry-in-gerrit': 'pointless',
-                'rts_complement_cq_build_id': str(cq_build.id),
-                'rts_complement_submitted': str(submitted).lower(),
-              }
-            ),
-            inherit_buildsets=False,
-            can_outlive_parent=False,
-          )
-          build_id = api.buildbucket.schedule(
-            [req],
-            step_name=f'trigger (attempt {attempt})',
-            include_sub_invs=False,
-          )[0].id
+  """Triggers and collects one runner build, returns its ID if it completed.
 
-        result = api.buildbucket.collect_build(
-          build_id,
-          step_name=f'collect (attempt {attempt})',
-          cost=ResourceCost.zero(),
+  Retries an `INFRA_FAILURE` runner before `deadline`, unless it timed out
+  (`status_details.timeout`). Doesn't retry when a step fails (e.g. the collect
+  timed out), since the runner may still run.
+  """
+  for attempt in range(1, 2 + MAX_RETRIES):
+    try:
+      if api.led.launched_by_led:
+        led_result = api.chromium_orchestrator.trigger_led_recipe_bundled_build(
+          priority=LED_PRIORITY_ADJUSTMENT,
+          builder=RUNNER_BUILDER,
+          properties={
+            **_runner_properties(cq_build),
+            'recipe': RUNNER_RECIPE,
+          },
+          gerrit_change=cq_build.input.gerrit_changes[0],
         )
-        if result.status != common_pb.INFRA_FAILURE:
-          # FAILURE means the runner found false acceptances.
-          return (
-            result.id
-            if result.status in (common_pb.SUCCESS, common_pb.FAILURE)
-            else None
-          )
-      except api.step.StepFailure:
-        pass
-    return None
+        build_id = led_result.launch_result.build_id
+      else:
+        req = api.buildbucket.schedule_request(
+          builder=RUNNER_BUILDER,
+          properties=_runner_properties(cq_build),
+          gerrit_changes=[cq_build.input.gerrit_changes[0]],
+          tags=api.buildbucket.tags(
+            **{
+              'hide-in-gerrit': 'pointless',
+              'skip-retry-in-gerrit': 'pointless',
+              'rts_complement_cq_build_id': str(cq_build.id),
+              'rts_complement_submitted': str(submitted).lower(),
+            }
+          ),
+          inherit_buildsets=False,
+          can_outlive_parent=False,
+        )
+        build_id = api.buildbucket.schedule(
+          [req],
+          step_name=f'trigger (attempt {attempt})',
+          include_sub_invs=False,
+        )[0].id
+
+      result = api.buildbucket.collect_build(
+        build_id,
+        step_name=f'collect (attempt {attempt})',
+        # The runner's builder config enforces its timeouts; pass our
+        # execution_timeout to override collect_build's 1h default.
+        timeout=api.buildbucket.build.execution_timeout.seconds or None,
+        cost=ResourceCost.zero(),
+        fields={'id', 'status', 'status_details'},
+      )
+    except api.step.StepFailure as e:
+      if e.was_cancelled:
+        raise
+      return None
+    if (
+      result.status != common_pb.INFRA_FAILURE
+      # Expired with no bots or timed out, a retry would just do it again.
+      or result.status_details.HasField('timeout')
+      or api.time.time() >= deadline
+    ):
+      # FAILURE means the runner found false acceptances.
+      return result.id if result.status in COMPLETED_RUNNER_STATUSES else None
+  return None
+
+
+def _summary_list(items: Sequence[int | str]) -> str:
+  """Returns the number of `items` and the first `MAX_SUMMARY_ITEMS`."""
+  more = ', ...' if len(items) > MAX_SUMMARY_ITEMS else ''
+  return (
+    f'{len(items)} ({", ".join(map(str, items[:MAX_SUMMARY_ITEMS]))}{more})'
+  )
+
+
+def _builder_platforms(
+  api: DEPS, builds: Sequence[build_pb.Build]
+) -> dict[str, str]:
+  """Returns the OS bot pool (e.g. 'win', 'mac') of each builder of `builds`.
+
+  Reads the `target_platform` output property of one build per builder,
+  mapped through `PLATFORM_OS_POOL`, and falls back to the builder name.
+  """
+  sample_ids: dict[str, int] = {}
+  for b in builds:
+    sample_ids.setdefault(b.builder.builder, b.id)
+  if not sample_ids:
+    return {}
+  # One batch request, well under Buildbucket's 200 requests cap for the swept
+  # try builders.
+  samples = api.buildbucket.get_multi(
+    list(sample_ids.values()),
+    step_name='read builder platforms',
+    fields={'id', 'output.properties'},
+  )
+  platforms: dict[str, str] = {}
+  for builder, build_id in sample_ids.items():
+    platform = json_format.MessageToDict(
+      samples[build_id].output.properties
+    ).get('target_platform')
+    platforms[builder] = (
+      PLATFORM_OS_POOL.get(platform, platform)
+      if isinstance(platform, str) and platform
+      else builder
+    )
+  return platforms
+
+
+@dataclass(frozen=True)
+class _RunResults:
+  # Runner build ID of each tried CQ build ID, None if it didn't complete.
+  runner_ids: dict[int, int | None]
+  read_errors: list[int]
+  skipped: list[int]
+  disabled_builders: list[str]
+
+
+def _run_runners(
+  api: DEPS,
+  builds: Sequence[build_pb.Build],
+  submitted_ids: set[int],
+  deadline: int,
+) -> _RunResults:
+  """Runs the runners for `builds` in order until `deadline`.
+
+  Runs up to `MAX_CONCURRENT_BUILDS` at a time and at most
+  `MAX_CONCURRENT_PER_OS` per OS bot pool. Stops after `MAX_READ_ERRORS`
+  Buildbucket get errors, and stops a builder after `MAX_BUILDER_SKIPS`
+  consecutive ineligible CQ builds.
+  """
+  queued = list(builds)
+  platforms = _builder_platforms(api, queued)
+  active_os: dict[str, int] = {}
+  builder_skips: dict[str, int] = {}
+  disabled_builders: list[str] = []
+  results: dict[int, int | None] = {}
+  read_errors: list[int] = []
+  skipped: list[int] = []
+
+  def _worker() -> None:
+    while len(read_errors) < MAX_READ_ERRORS and api.time.time() < deadline:
+      cq_build = next(
+        (
+          queued.pop(i)
+          for i, b in enumerate(queued)
+          if active_os.get(platforms[b.builder.builder], 0)
+          < MAX_CONCURRENT_PER_OS
+        ),
+        None,
+      )
+      if cq_build is None:
+        return
+      builder = cq_build.builder.builder
+      os_pool = platforms[builder]
+      active_os[os_pool] = active_os.get(os_pool, 0) + 1
+      try:
+        with api.step.nest(f'trigger {builder} ({cq_build.id})'):
+          try:
+            full_build = _read_cq_build(api, cq_build.id)
+          except api.step.StepFailure as e:
+            if e.was_cancelled:
+              raise
+            api.step.active_result.presentation.status = api.step.EXCEPTION
+            read_errors.append(cq_build.id)
+            continue
+          if full_build is None:
+            skipped.append(cq_build.id)
+            builder_skips[builder] = builder_skips.get(builder, 0) + 1
+            if builder_skips[builder] == MAX_BUILDER_SKIPS:
+              disabled_builders.append(builder)
+              queued[:] = [b for b in queued if b.builder.builder != builder]
+            continue
+          builder_skips.pop(builder, None)
+          # Spawn so the recipe test simulator yields to the other workers
+          # while this runner is in flight.
+          results[cq_build.id] = api.futures.spawn(
+            _run_runner, api, full_build, cq_build.id in submitted_ids, deadline
+          ).result()
+      finally:
+        active_os[os_pool] -= 1
+
+  workers = [
+    api.futures.spawn(_worker)
+    for _ in range(min(len(queued), MAX_CONCURRENT_BUILDS))
+  ]
+  for w in workers:
+    w.result()
+  return _RunResults(
+    runner_ids=results,
+    read_errors=read_errors,
+    skipped=skipped,
+    disabled_builders=disabled_builders,
+  )
 
 
 def RunSteps(api: DEPS, props: InputProperties) -> result_pb.RawResult:
@@ -414,71 +608,78 @@ def RunSteps(api: DEPS, props: InputProperties) -> result_pb.RawResult:
       ),
     )
 
-  builders = list(props.builders or DEFAULT_BUILDERS)
   lookback_hours = props.lookback_hours or LOOKBACK_HOURS
-  build_limit = props.build_limit or BUILD_LIMIT
   search_limit = props.search_limit or SEARCH_LIMIT
 
-  cq_time_range = _cq_time_range(api, lookback_hours)
-  builds_by_builder = _find_cq_builds(
-    api, builders, lookback_hours, cq_time_range, search_limit
+  cq_time_range, deadline = _cq_time_range(
+    api, lookback_hours, props.deadline_hour or DEADLINE_HOUR
   )
-  covered_ids = _find_covered_cq_build_ids(
-    api, cq_time_range, search_limit * len(builders)
+  builds = _find_cq_builds(
+    api, props.builders, lookback_hours, cq_time_range, search_limit
   )
-  cq_builds, submitted_ids = _select_cq_builds(
-    api, builds_by_builder, covered_ids, build_limit
+  truncated = len(builds) == search_limit
+  truncated_text = f'search_limit reached, only the newest {search_limit}'
+  if truncated:
+    presentation = api.step.active_result.presentation
+    presentation.status = api.step.FAILURE
+    presentation.step_text = truncated_text
+  covered_ids = _find_covered_cq_build_ids(api, cq_time_range, search_limit)
+  cq_builds, submitted_ids = _select_cq_builds(api, builds, covered_ids)
+
+  run = _run_runners(
+    api, cq_builds[: props.build_limit or None], submitted_ids, deadline
   )
-  if not cq_builds:
-    return result_pb.RawResult(
-      status=common_pb.SUCCESS,
-      summary_markdown=(
-        f'No CQ builds with RTS complement in the last {lookback_hours}h'
-      ),
-    )
-
-  queue = iter(cq_builds)
-  results: dict[int, int | None] = {}
-
-  def _worker() -> None:
-    for cq_build in queue:
-      results[cq_build.id] = _run_runner(
-        api, cq_build, cq_build.id in submitted_ids
-      )
-
-  workers = [
-    api.futures.spawn_immediate(_worker)
-    for _ in range(min(len(cq_builds), MAX_CONCURRENT_BUILDS))
-  ]
-  for w in workers:
-    w.result()
 
   launched = [
     {
       'cq_build_id': str(b.id),
       'cq_builder': b.builder.builder,
       'submitted': b.id in submitted_ids,
-      'runner_build_id': str(results[b.id]),
+      'runner_build_id': str(run.runner_ids[b.id]),
     }
     for b in cq_builds
-    if results[b.id] is not None
+    if run.runner_ids.get(b.id) is not None
   ]
-  failed_launches = [b.id for b in cq_builds if results[b.id] is None]
+  failed_runs = [
+    i for i, runner_id in run.runner_ids.items() if runner_id is None
+  ]
+  no_runners = bool(cq_builds) and not run.runner_ids
 
   record = api.step.empty('record launched runners')
   record.presentation.properties['launched_runners'] = launched
 
   summary = [
-    f'CQ builds selected: {len(cq_builds)} (last {lookback_hours}h)',
+    f'CQ builds queued: {len(cq_builds)} (last {lookback_hours}h)',
     f'Runners launched: {len(launched)}',
   ]
-  if failed_launches:
+  if truncated:
+    summary.append(truncated_text)
+  if failed_runs:
     summary.append(
-      'Failed to launch runners for: '
-      + ', '.join(str(i) for i in failed_launches)
+      f'Failed runners for CQ builds: {_summary_list(failed_runs)}'
     )
+  if run.read_errors:
+    summary.append(f'Failed CQ build reads: {_summary_list(run.read_errors)}')
+  if run.skipped:
+    summary.append(f'Skipped CQ builds: {_summary_list(run.skipped)}')
+  if run.disabled_builders:
+    summary.append(
+      f'Builders stopped after {MAX_BUILDER_SKIPS} consecutive skips: '
+      f'{_summary_list(sorted(run.disabled_builders))}'
+    )
+  if not_run := (
+    len(cq_builds)
+    - len(run.runner_ids)
+    - len(run.skipped)
+    - len(run.read_errors)
+  ):
+    summary.append(f'Not run: {not_run}')
   return result_pb.RawResult(
-    status=common_pb.FAILURE if failed_launches else common_pb.SUCCESS,
+    status=(
+      common_pb.FAILURE
+      if failed_runs or run.read_errors or truncated or no_runners
+      else common_pb.SUCCESS
+    ),
     summary_markdown='\n\n'.join(summary),
   )
 
@@ -490,10 +691,13 @@ def GenTests(api: TEST_DEPS):
     build_id,
     builder='win-rel',
     has_complement=True,
+    digests_null=False,
+    evaluation_status='SUCCESS',
     changes=1,
     change=None,
     patchset=1,
     bootstrap=True,
+    target_platform=None,
   ):
     base_change = change if change is not None else 1000 + build_id
     build = build_pb.Build(
@@ -521,7 +725,14 @@ def GenTests(api: TEST_DEPS):
           }
         }
       )
-    if has_complement:
+    build.output.properties.update({'rts_evaluation_status': evaluation_status})
+    if target_platform:
+      build.output.properties.update({'target_platform': target_platform})
+    if digests_null:
+      build.output.properties.update(
+        {'swarming_command_lines_variant_digests': None}
+      )
+    elif has_complement:
       build.output.properties.update(
         {
           'swarming_command_lines_variant_digests': {
@@ -541,9 +752,35 @@ def GenTests(api: TEST_DEPS):
       ],
     )
 
-  def search(builder, builds):
+  def search(builds):
     return api.buildbucket.simulated_multi_predicates_search_results(
-      builds, step_name=f'{find_step}.search {builder}'
+      builds, step_name=find_step
+    )
+
+  def read(*builds):
+    return sum(
+      (
+        api.buildbucket.simulated_get(
+          b, step_name=f'trigger {b.builder.builder} ({b.id}).read CQ build'
+        )
+        for b in builds
+      ),
+      api.empty_test_data(),
+    )
+
+  def read_error(*builds):
+    return sum(
+      (
+        # Any batch response simulator works, the get is a batch request.
+        api.buildbucket.simulated_batch_search_output(
+          builds_service_pb.BatchResponse(
+            responses=[dict(error=dict(code=14, message='unavailable'))]
+          ),
+          step_name=f'trigger {b.builder.builder} ({b.id}).read CQ build',
+        )
+        for b in builds
+      ),
+      api.empty_test_data(),
     )
 
   def covered(builds):
@@ -551,32 +788,66 @@ def GenTests(api: TEST_DEPS):
       builds, step_name='find covered CQ builds'
     )
 
+  def search_predicates(steps, step_name):
+    cmd = steps[step_name].cmd
+    return [
+      json.loads(cmd[i + 1]) for i, arg in enumerate(cmd) if arg == '-predicate'
+    ]
+
+  def check_predicate_builders(check, steps, builders):
+    check(
+      [
+        p['builder'].get('builder', '')
+        for p in search_predicates(steps, find_step)
+      ]
+      == builders
+    )
+
+  def check_covered_statuses(check, steps, statuses):
+    check(
+      [p['status'] for p in search_predicates(steps, 'find covered CQ builds')]
+      == statuses
+    )
+
+  def check_platform_reads(check, steps, build_ids):
+    requests = json.loads(steps['read builder platforms'].logs['request'])
+    check(
+      [r['getBuild']['id'] for r in requests['requests']]
+      == [str(i) for i in build_ids]
+    )
+
+  def check_create_time(check, steps, start_time, end_time):
+    check(
+      [p['createTime'] for p in search_predicates(steps, find_step)]
+      == [{'startTime': start_time, 'endTime': end_time}]
+    )
+
   trigger_build = api.buildbucket.ci_build(
-    project='chromium', bucket='try', builder='rts-complement-trigger'
+    project='chromium',
+    bucket='try',
+    builder='rts-complement-trigger',
+    execution_timeout=15 * 3600,
   )
 
+  win_builds = [
+    cq_build(6, change=1001, patchset=1),
+    cq_build(1, change=1001, patchset=2),
+    cq_build(7, change=1001, patchset=1),
+    cq_build(9, change=1009, patchset=1),
+    cq_build(2, has_complement=False),
+    cq_build(3, evaluation_status='ERROR'),
+  ]
+  mac_builds = [
+    cq_build(4, 'mac-rel', change=1004, patchset=2, bootstrap=False),
+    cq_build(8, 'mac-rel', change=1004, patchset=1),
+    cq_build(5, 'mac-rel', changes=2),
+  ]
   yield api.test(
     'basic',
     trigger_build,
-    api.properties(InputProperties(builders=['win-rel', 'mac-rel'])),
-    search(
-      'win-rel',
-      [
-        cq_build(6, change=1001, patchset=1),
-        cq_build(1, change=1001, patchset=2),
-        cq_build(7, change=1001, patchset=1),
-        cq_build(9, change=1009, patchset=1),
-        cq_build(2, has_complement=False),
-      ],
-    ),
-    search(
-      'mac-rel',
-      [
-        cq_build(4, 'mac-rel', change=1004, patchset=2, bootstrap=False),
-        cq_build(8, 'mac-rel', change=1004, patchset=1),
-        cq_build(5, 'mac-rel', changes=2),
-      ],
-    ),
+    search(win_builds + mac_builds),
+    # 7 (older build of a patchset), 9 (covered) and 5 (two CLs) aren't read.
+    read(*(b for b in win_builds + mac_builds if b.id not in (7, 9, 5))),
     covered([covered_runner(900, 9)]),
     api.override_step_data(
       'gerrit find submitted CLs',
@@ -609,22 +880,46 @@ def GenTests(api: TEST_DEPS):
     api.buildbucket.simulated_collect_output(
       [
         api.buildbucket.ci_build_message(
-          build_id=8922054662172514002, status='FAILURE'
+          build_id=8922054662172514003, status='FAILURE'
         )
       ],
       step_name='trigger mac-rel (4).collect (attempt 1)',
     ),
     api.post_check(
-      post_process.StepTextEquals,
-      'select CQ builds',
-      '8 found, 5 with RTS complement, 4 uncovered (1 submitted), '
-      '4 selected (missing rts_complement: 2)',
+      post_process.DoesNotRun, 'trigger mac-rel (4).collect (attempt 2)'
     ),
-    api.post_check(post_process.StepFailure, 'select CQ builds'),
+    api.post_check(check_predicate_builders, ['']),
+    api.post_check(check_covered_statuses, ['SUCCESS', 'FAILURE']),
+    # One sample build per builder for the 6 uncovered patchsets.
+    api.post_check(check_platform_reads, [1, 8]),
+    api.post_check(
+      post_process.StepCommandContains,
+      find_step,
+      ['-fields', 'builder,id,input.gerrit_changes'],
+    ),
     api.post_check(
       post_process.StepCommandContains,
       'find covered CQ builds',
-      ['-n', '400'],
+      ['-n', '50000'],
+    ),
+    api.post_check(
+      post_process.StepTextEquals,
+      'select CQ builds',
+      '9 found on 2 builders (mac-rel, win-rel), '
+      '6 uncovered patchsets (1 submitted)',
+    ),
+    api.post_check(
+      post_process.StepTextEquals,
+      'trigger win-rel (2).read CQ build',
+      'skipped, missing rts_complement',
+    ),
+    api.post_check(
+      post_process.StepFailure, 'trigger win-rel (2).read CQ build'
+    ),
+    api.post_check(
+      post_process.StepTextEquals,
+      'trigger win-rel (3).read CQ build',
+      'skipped, rts_evaluation_status: ERROR',
     ),
     api.post_check(
       post_process.PropertyEquals,
@@ -637,20 +932,20 @@ def GenTests(api: TEST_DEPS):
           'runner_build_id': '8922054662172514001',
         },
         {
-          'cq_build_id': '4',
+          'cq_build_id': '8',
           'cq_builder': 'mac-rel',
           'submitted': False,
           'runner_build_id': '8922054662172514002',
         },
         {
-          'cq_build_id': '6',
-          'cq_builder': 'win-rel',
+          'cq_build_id': '4',
+          'cq_builder': 'mac-rel',
           'submitted': False,
           'runner_build_id': '8922054662172514003',
         },
         {
-          'cq_build_id': '8',
-          'cq_builder': 'mac-rel',
+          'cq_build_id': '6',
+          'cq_builder': 'win-rel',
           'submitted': False,
           'runner_build_id': '8922054662172514004',
         },
@@ -669,7 +964,81 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_check(
       post_process.SummaryMarkdown,
-      'CQ builds selected: 4 (last 24h)\n\nRunners launched: 4',
+      'CQ builds queued: 6 (last 24h)\n\n'
+      'Runners launched: 4\n\n'
+      'Skipped CQ builds: 2 (3, 2)',
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # At most MAX_CONCURRENT_PER_OS (2) runners of the same OS bot pool run at a
+  # time (with target_platform chromeos and fuchsia mapped to linux and ios to
+  # mac), so the 3rd Linux and 3rd Mac pool builds wait while win-rel takes the
+  # 5th worker.
+  per_os_builds = [
+    cq_build(1, 'custom-try-rel', target_platform='linux'),
+    cq_build(2, 'linux-chromeos-rel', target_platform='chromeos'),
+    cq_build(3, 'fuchsia-x64-cast-receiver-rel', target_platform='fuchsia'),
+    cq_build(4, 'mac-rel', target_platform='mac'),
+    cq_build(5, 'ios-simulator', target_platform='ios'),
+    cq_build(6, 'mac14-arm64-rel', target_platform='mac'),
+    cq_build(7, 'win-rel', target_platform='win'),
+  ]
+  yield api.test(
+    'per_os_cap',
+    trigger_build,
+    search(per_os_builds),
+    api.buildbucket.simulated_get_multi(
+      per_os_builds, step_name='read builder platforms'
+    ),
+    read(*per_os_builds),
+    api.post_check(
+      post_process.PropertyEquals,
+      'launched_runners',
+      [
+        {
+          'cq_build_id': '1',
+          'cq_builder': 'custom-try-rel',
+          'submitted': False,
+          'runner_build_id': '8922054662172514000',
+        },
+        {
+          'cq_build_id': '3',
+          'cq_builder': 'fuchsia-x64-cast-receiver-rel',
+          'submitted': False,
+          'runner_build_id': '8922054662172514001',
+        },
+        {
+          'cq_build_id': '5',
+          'cq_builder': 'ios-simulator',
+          'submitted': False,
+          'runner_build_id': '8922054662172514002',
+        },
+        {
+          'cq_build_id': '2',
+          'cq_builder': 'linux-chromeos-rel',
+          'submitted': False,
+          'runner_build_id': '8922054662172514005',
+        },
+        {
+          'cq_build_id': '4',
+          'cq_builder': 'mac-rel',
+          'submitted': False,
+          'runner_build_id': '8922054662172514003',
+        },
+        {
+          'cq_build_id': '6',
+          'cq_builder': 'mac14-arm64-rel',
+          'submitted': False,
+          'runner_build_id': '8922054662172514006',
+        },
+        {
+          'cq_build_id': '7',
+          'cq_builder': 'win-rel',
+          'submitted': False,
+          'runner_build_id': '8922054662172514004',
+        },
+      ],
     ),
     api.post_process(post_process.DropExpectation),
   )
@@ -678,43 +1047,382 @@ def GenTests(api: TEST_DEPS):
     'no_active_builds',
     trigger_build,
     api.properties(InputProperties(builders=['win-rel'])),
-    search('win-rel', [cq_build(1, has_complement=False), cq_build(2)]),
+    search([cq_build(1, changes=2), cq_build(2)]),
     covered([covered_runner(900, 2)]),
     api.post_check(
       post_process.StepTextEquals,
       'select CQ builds',
-      '2 found, 1 with RTS complement, 0 uncovered (0 submitted), '
-      '0 selected (missing rts_complement: 1)',
+      '2 found on 1 builders (win-rel), 0 uncovered patchsets (0 submitted)',
     ),
     api.post_check(post_process.DoesNotRun, 'gerrit find submitted CLs'),
-    api.post_check(post_process.DoesNotRun, 'record launched runners'),
+    api.post_check(post_process.DoesNotRun, 'read builder platforms'),
     api.post_check(
       post_process.SummaryMarkdown,
-      'No CQ builds with RTS complement in the last 24h',
+      'CQ builds queued: 0 (last 24h)\n\nRunners launched: 0',
     ),
     api.post_process(post_process.DropExpectation),
   )
 
+  # The clock starts at 06:18 PDT and moves 25 minutes per read, so the 07:00
+  # PDT deadline passes after the first queued build (3) is read, and its
+  # INFRA_FAILURE runner isn't retried.
+  yield api.test(
+    'deadline',
+    trigger_build,
+    api.properties(
+      InputProperties(builders=['win-rel'], deadline_hour=7, search_limit=3)
+    ),
+    api.time.step(1500),
+    search([cq_build(1), cq_build(2), cq_build(3)]),
+    read(cq_build(3)),
+    api.buildbucket.simulated_collect_output(
+      [
+        api.buildbucket.ci_build_message(
+          build_id=8922054662172514000, status='INFRA_FAILURE'
+        )
+      ],
+      step_name='trigger win-rel (3).collect (attempt 1)',
+    ),
+    api.post_check(post_process.StepFailure, find_step),
+    api.post_check(
+      post_process.StepTextEquals,
+      find_step,
+      'search_limit reached, only the newest 3',
+    ),
+    api.post_check(
+      post_process.StepCommandContains, 'find covered CQ builds', ['-n', '3']
+    ),
+    api.post_check(
+      post_process.DoesNotRun, 'trigger win-rel (1).read CQ build'
+    ),
+    api.post_check(
+      post_process.DoesNotRun, 'trigger win-rel (2).read CQ build'
+    ),
+    api.post_check(
+      post_process.SummaryMarkdown,
+      'CQ builds queued: 3 (last 24h)\n\n'
+      'Runners launched: 0\n\n'
+      'search_limit reached, only the newest 3\n\n'
+      'Failed runners for CQ builds: 1 (3)\n\n'
+      'Not run: 2',
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # A trigger that starts at 05:53 PDT, after a 04:00 PDT deadline, fails
+  # immediately before searching Buildbucket or Gerrit.
+  yield api.test(
+    'after_deadline',
+    trigger_build,
+    api.properties(InputProperties(builders=['win-rel'], deadline_hour=4)),
+    api.post_check(post_process.DoesNotRun, find_step),
+    api.post_check(post_process.DoesNotRun, 'find covered CQ builds'),
+    api.post_check(post_process.DoesNotRun, 'read builder platforms'),
+    api.post_check(post_process.DoesNotRun, 'record launched runners'),
+    api.post_check(
+      post_process.SummaryMarkdown,
+      'deadline_hour already passed, no runners launched',
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  def utc_seed(*args):
+    return api.time.seed(
+      datetime.datetime(*args, tzinfo=datetime.timezone.utc).timestamp()
+    )
+
+  # On the Sunday DST starts, 14:05 UTC is 07:05 PDT, past the 07:00 deadline.
+  yield api.test(
+    'dst_start_after_deadline',
+    trigger_build,
+    utc_seed(2026, 3, 8, 14, 5),
+    api.post_check(post_process.DoesNotRun, find_step),
+    api.post_check(
+      post_process.SummaryMarkdown,
+      'deadline_hour already passed, no runners launched',
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # The day DST starts is 23 hours long.
+  yield api.test(
+    'dst_start_day',
+    trigger_build,
+    utc_seed(2026, 3, 9, 8, 5),
+    api.post_check(
+      check_create_time, '2026-03-08T08:00:00Z', '2026-03-09T07:00:00Z'
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # On the Sunday DST ends, 14:30 UTC is 06:30 PST, before the 07:00 deadline.
+  yield api.test(
+    'dst_end_before_deadline',
+    trigger_build,
+    utc_seed(2026, 11, 1, 14, 30),
+    search([cq_build(1)]),
+    read(cq_build(1)),
+    api.post_check(
+      check_create_time, '2026-10-31T07:00:00Z', '2026-11-01T07:00:00Z'
+    ),
+    api.post_check(
+      post_process.SummaryMarkdown,
+      'CQ builds queued: 1 (last 24h)\n\nRunners launched: 1',
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # The day DST ends is 25 hours long.
+  yield api.test(
+    'dst_end_day',
+    trigger_build,
+    utc_seed(2026, 11, 2, 8, 5),
+    api.post_check(
+      check_create_time, '2026-11-01T07:00:00Z', '2026-11-02T08:00:00Z'
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # A Buildbucket get failure keeps its exception status, fails the build, and
+  # doesn't stop the other queued builds from running.
+  yield api.test(
+    'read_failure',
+    trigger_build,
+    api.properties(InputProperties(builders=['win-rel'])),
+    search([cq_build(1), cq_build(2)]),
+    read(cq_build(1)),
+    read_error(cq_build(2)),
+    api.post_check(
+      post_process.StepException, 'trigger win-rel (2).read CQ build'
+    ),
+    api.post_check(
+      post_process.StepTextContains,
+      'trigger win-rel (2).read CQ build',
+      ['Status code: 14', 'Message: unavailable'],
+    ),
+    api.post_check(
+      post_process.SummaryMarkdown,
+      'CQ builds queued: 2 (last 24h)\n\n'
+      'Runners launched: 1\n\n'
+      'Failed CQ build reads: 1 (2)',
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # Stops launching after MAX_READ_ERRORS Buildbucket get errors so an outage
+  # doesn't burn through the whole queue.
+  read_cap_builds = [cq_build(i) for i in range(1, MAX_READ_ERRORS + 3)]
+  # Build ID hash order leaves builds 6 and 5 unattempted after
+  # MAX_READ_ERRORS.
+  unattempted_read_ids = (6, 5)
+  yield api.test(
+    'read_error_cap',
+    trigger_build,
+    api.properties(InputProperties(builders=['win-rel'])),
+    search(read_cap_builds),
+    read_error(
+      *(b for b in read_cap_builds if b.id not in unattempted_read_ids)
+    ),
+    *(
+      api.post_check(
+        post_process.DoesNotRun, f'trigger win-rel ({i}).read CQ build'
+      )
+      for i in unattempted_read_ids
+    ),
+    api.post_check(
+      post_process.SummaryMarkdownRE,
+      rf'Runners launched: 0\n\nFailed CQ build reads: {MAX_READ_ERRORS} '
+      r'\([^)]+\)\n\nNot run: 2$',
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # Stops a builder after MAX_BUILDER_SKIPS consecutive eligibility skips and
+  # purges its remaining builds, while a builder whose valid builds reset the
+  # skip streak keeps running.
+  bad_win_builds = [
+    cq_build(i, 'win-rel', has_complement=False)
+    for i in range(1, MAX_BUILDER_SKIPS + 4)
+  ]
+  mixed_mac_builds = [
+    cq_build(100 + i, 'mac-rel', has_complement=(i % 3 == 0))
+    for i in range(1, 16)
+  ]
+  # Build ID hash win-rel order leaves builds 2, 6, and 5 purged after 10 skips.
+  purged_win_ids = (2, 6, 5)
+  yield api.test(
+    'builder_skip_cap',
+    trigger_build,
+    search(bad_win_builds + mixed_mac_builds),
+    read(*mixed_mac_builds),
+    *(
+      api.post_check(
+        post_process.DoesNotRun, f'trigger win-rel ({i}).read CQ build'
+      )
+      for i in purged_win_ids
+    ),
+    api.post_check(
+      post_process.SummaryMarkdownRE,
+      r'Runners launched: 5\n\n'
+      r'Skipped CQ builds: 20 \([^)]+\)\n\n'
+      rf'Builders stopped after {MAX_BUILDER_SKIPS} consecutive skips: '
+      r'1 \(win-rel\)\n\n'
+      r'Not run: 3$',
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # All queued builds skipped (including a JSON null digests property) fails
+  # instead of exiting silently green.
+  null_digests_build = cq_build(1, digests_null=True)
+  yield api.test(
+    'all_skipped',
+    trigger_build,
+    api.properties(InputProperties(builders=['win-rel'])),
+    search([null_digests_build]),
+    read(null_digests_build),
+    api.post_check(
+      post_process.StepTextEquals,
+      'trigger win-rel (1).read CQ build',
+      'skipped, missing rts_complement',
+    ),
+    api.post_check(
+      post_process.SummaryMarkdown,
+      'CQ builds queued: 1 (last 24h)\n\n'
+      'Runners launched: 0\n\n'
+      'Skipped CQ builds: 1 (1)',
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # A runner that ends a few minutes after its 2h expiration plus 4h
+  # execution_timeout, e.g. in its grace period, is collected (1). A collect
+  # that times out isn't retried (2), since the runner may still run, and
+  # neither is a CANCELED runner (3) or an INFRA_FAILURE runner that timed out
+  # (4), e.g. expired with no bots.
+  yield api.test(
+    'collect_timeout',
+    trigger_build,
+    api.properties(InputProperties(builders=['win-rel'])),
+    search([cq_build(1), cq_build(2), cq_build(3), cq_build(4)]),
+    read(cq_build(1), cq_build(2), cq_build(3), cq_build(4)),
+    api.step_data(
+      'trigger win-rel (1).collect (attempt 1).wait',
+      times_out_after=6 * 3600 + 5 * 60,
+    ),
+    api.step_data(
+      'trigger win-rel (2).collect (attempt 1).wait',
+      times_out_after=15 * 3600 + 1,
+    ),
+    api.buildbucket.simulated_collect_output(
+      [
+        api.buildbucket.ci_build_message(
+          build_id=8922054662172514001, status='CANCELED'
+        )
+      ],
+      step_name='trigger win-rel (3).collect (attempt 1)',
+    ),
+    api.buildbucket.simulated_collect_output(
+      [
+        build_pb.Build(
+          id=8922054662172514000,
+          status=common_pb.INFRA_FAILURE,
+          status_details=dict(timeout={}),
+        )
+      ],
+      step_name='trigger win-rel (4).collect (attempt 1)',
+    ),
+    api.post_check(
+      post_process.LogContains,
+      'trigger win-rel (4).collect (attempt 1).get',
+      'request',
+      ['"fields": "id,status,statusDetails"'],
+    ),
+    api.post_check(
+      post_process.DoesNotRun, 'trigger win-rel (3).collect (attempt 2)'
+    ),
+    api.post_check(
+      post_process.DoesNotRun, 'trigger win-rel (4).collect (attempt 2)'
+    ),
+    api.post_check(
+      post_process.SummaryMarkdown,
+      'CQ builds queued: 4 (last 24h)\n\n'
+      'Runners launched: 1\n\n'
+      'Failed runners for CQ builds: 3 (4, 3, 2)',
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # A cancel stops the trigger instead of skipping the CQ build.
+  for canceled_step in ('read CQ build', 'collect (attempt 1).wait'):
+    yield api.test(
+      f'{canceled_step.split()[0]}_canceled',
+      trigger_build,
+      api.properties(InputProperties(builders=['win-rel'])),
+      search([cq_build(1)]),
+      read(cq_build(1)),
+      api.step_data(f'trigger win-rel (1).{canceled_step}', cancel=True),
+      api.post_check(post_process.DoesNotRun, 'record launched runners'),
+      api.expect_status('INFRA_FAILURE'),
+      api.post_process(post_process.DropExpectation),
+    )
+
+  # Reaching search_limit fails the build, and the summary lists only the first
+  # MAX_SUMMARY_ITEMS skipped CQ builds (spread across 3 builders so none hits
+  # MAX_BUILDER_SKIPS).
+  truncated_builders = ('win-rel', 'mac-rel', 'linux-rel')
+  yield api.test(
+    'summary_truncated',
+    trigger_build,
+    api.properties(InputProperties(search_limit=MAX_SUMMARY_ITEMS + 1)),
+    # Without read data the CQ builds have no rts_complement, so are skipped.
+    search(
+      [
+        cq_build(i, truncated_builders[i % len(truncated_builders)])
+        for i in range(1, MAX_SUMMARY_ITEMS + 2)
+      ]
+    ),
+    api.post_check(
+      post_process.SummaryMarkdownRE,
+      r'only the newest 21\n\nSkipped CQ builds: 21 \((\d+, ){20}\.\.\.\)$',
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  led_builds = [cq_build(1), cq_build(2), cq_build(3)]
   yield api.test(
     'led',
     api.buildbucket.try_build(
       project='chromium', bucket='try.shadow', builder='win-rel'
     ),
     api.properties(
-      InputProperties(builders=['win-rel'], build_limit=2),
+      InputProperties(builders=['win-rel', 'mac-rel'], build_limit=2),
       **{'$recipe_engine/led': {'shadowed_bucket': 'try'}},
     ),
     api.chromium_orchestrator.override_led_get_builder(),
-    search('win-rel', [cq_build(1), cq_build(2)]),
-    api.buildbucket.simulated_collect_output(
-      [
-        api.buildbucket.ci_build_message(
-          build_id=87654321, status='INFRA_FAILURE'
-        )
-      ],
-      step_name='trigger win-rel (2).collect (attempt 1)',
+    search(led_builds),
+    # build_limit stops before the last queued build (2) is read.
+    read(led_builds[0], led_builds[2]),
+    *(
+      api.buildbucket.simulated_collect_output(
+        [
+          api.buildbucket.ci_build_message(
+            build_id=87654321, status='INFRA_FAILURE'
+          )
+        ],
+        step_name=f'trigger win-rel (1).collect (attempt {attempt})',
+      )
+      for attempt in (1, 2)
     ),
-    api.step_data('trigger win-rel (2).led launch (2)', retcode=1),
+    api.post_check(check_predicate_builders, ['win-rel', 'mac-rel']),
     api.post_check(
       post_process.StepCommandContains,
       'trigger win-rel (1).led get-builder',
@@ -722,9 +1430,10 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_check(
       post_process.SummaryMarkdown,
-      'CQ builds selected: 2 (last 24h)\n\n'
+      'CQ builds queued: 3 (last 24h)\n\n'
       'Runners launched: 1\n\n'
-      'Failed to launch runners for: 2',
+      'Failed runners for CQ builds: 1 (1)\n\n'
+      'Not run: 1',
     ),
     api.expect_status('FAILURE'),
     api.post_process(post_process.DropExpectation),

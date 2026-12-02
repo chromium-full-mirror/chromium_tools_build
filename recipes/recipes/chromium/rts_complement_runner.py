@@ -227,7 +227,7 @@ def RunSteps(api: DEPS, props: InputProperties) -> result_pb.RawResult:
     rts_status = cq_output.get('rts_evaluation_status')
     # FAILURE is reserved for false acceptances, which rts_complement_trigger
     # treats as covered.
-    # TODO(crbug.com/535256440): skip these CQ builds in the trigger.
+    # The trigger skips these CQ builds, this is for runners launched by hand.
     if rts_status != 'SUCCESS':
       return result_pb.RawResult(
         status=common_pb.INFRA_FAILURE,

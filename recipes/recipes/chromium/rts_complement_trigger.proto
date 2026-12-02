@@ -7,19 +7,25 @@ syntax = "proto3";
 package recipes.build.chromium.rts_complement_trigger;
 
 message InputProperties {
-  // Names of the chromium/try CQ builders to sweep. Defaults to the builders
-  // where RTS actively skips tests.
+  // Names of the chromium/try CQ builders to sweep. Defaults to every builder
+  // with CQ builds where RTS skipped tests (rts_was_used:true).
   repeated string builders = 1;
 
   // How far back to look for CQ builds, in hours. It should cover the time
   // since the previous run. Defaults to 24.
   int32 lookback_hours = 2;
 
-  // Maximum number of runner builds to launch per run, over all builders.
-  // Defaults to 5.
+  // Maximum number of queued CQ builds to try, over all builders, including
+  // the ones skipped after reading them. For testing, unset means no limit.
   int32 build_limit = 3;
 
-  // Maximum number of CQ builds to look at per builder, newest first.
-  // Defaults to 200.
+  // Maximum number of CQ builds to look at, over all builders, newest first.
+  // Defaults to 50000, more than a day of CQ builds.
   int32 search_limit = 4;
+
+  // MTV hour (America/Los_Angeles, 1-23) after which no new runner builds are
+  // launched, so the complement tests give the capacity back before the CQ
+  // peak. It only gates launches: running ones are still collected until they
+  // finish or hit the runner's builder timeout. Defaults to 7.
+  int32 deadline_hour = 5;
 }
