@@ -144,6 +144,14 @@ class ChromiumBuildPerfApi(recipe_api.RecipeApi):
         'archive_link': include_analysis['archive_link'],
       }
 
+    if (
+      self.m.led.launched_by_led
+      or self.m.buildbucket.build.builder.bucket.endswith('.shadow')
+    ):
+      res = self.m.step.empty('skip upload build stats to BigQuery')
+      res.presentation.logs['build_stats'] = self.m.json.dumps(stats, indent=2)
+      return
+
     bqupload_cipd_path = self.m.cipd.ensure_tool(
       'infra/tools/bqupload/${platform}', 'latest'
     )

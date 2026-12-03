@@ -20,6 +20,7 @@ from RECIPE_MODULES.recipe_engine import (
   context,
   file,
   json,
+  led,
   path,
   raw_io,
   step,
@@ -37,6 +38,7 @@ class DEPS(RecipeScriptApi):
   context: context.API
   file: file.API
   json: json.API
+  led: led.API
   path: path.API
   raw_io: raw_io.API
   step: step.API

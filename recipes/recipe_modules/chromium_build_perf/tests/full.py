@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+from PB.recipe_modules.recipe_engine.led.properties import (
+  InputProperties as LedInputProperties,
+)
 from RECIPE_MODULES.build import chromium_types
 from RECIPE_MODULES.build import chromium_tests_builder_config as ctbc
 from recipe_engine import post_process
@@ -26,6 +29,7 @@ from RECIPE_MODULES.recipe_engine import (
   file,
   path,
   platform,
+  properties,
 )
 
 
@@ -48,6 +52,7 @@ class TEST_DEPS(RecipeTestApi):
   chromium: chromium.TEST_API
   chromium_tests_builder_config: chromium_tests_builder_config.TEST_API
   platform: platform.TEST_API
+  properties: properties.TEST_API
   siso: siso.TEST_API
 
 
@@ -132,6 +137,10 @@ def GenTests(api: TEST_DEPS):
       ).assemble()
     ),
     api.siso.properties(),
+    api.post_process(post_process.MustRun, 'upload build stats to BigQuery'),
+    api.post_process(
+      post_process.DoesNotRun, 'skip upload build stats to BigQuery'
+    ),
     api.post_process(post_process.DropExpectation),
   )
 
@@ -152,5 +161,64 @@ def GenTests(api: TEST_DEPS):
     ),
     api.platform.name('mac'),
     api.siso.properties(),
+    api.post_process(post_process.MustRun, 'upload build stats to BigQuery'),
+    api.post_process(
+      post_process.DoesNotRun, 'skip upload build stats to BigQuery'
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'skip_bq_upload_on_led',
+    api.chromium.ci_build(**builder),
+    ctbc_api.properties(
+      ctbc_api.properties_assembler_for_ci_builder(
+        builder_spec=ctbc.BuilderSpec.create(
+          gclient_config='chromium',
+          chromium_config='chromium',
+        ),
+        **builder,
+      ).assemble()
+    ),
+    api.properties(
+      **{
+        '$recipe_engine/led': LedInputProperties(led_run_id='some-led-run'),
+      }
+    ),
+    api.siso.properties(),
+    api.post_process(post_process.DoesNotRun, 'upload build stats to BigQuery'),
+    api.post_process(
+      post_process.MustRun, 'skip upload build stats to BigQuery'
+    ),
+    api.post_check(
+      lambda check, steps: check(
+        'build_stats' in steps['skip upload build stats to BigQuery'].logs
+      )
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'skip_bq_upload_on_shadow_bucket',
+    api.chromium.ci_build(bucket='build.shadow', **builder),
+    ctbc_api.properties(
+      ctbc_api.properties_assembler_for_ci_builder(
+        builder_spec=ctbc.BuilderSpec.create(
+          gclient_config='chromium',
+          chromium_config='chromium',
+        ),
+        **builder,
+      ).assemble()
+    ),
+    api.siso.properties(),
+    api.post_process(post_process.DoesNotRun, 'upload build stats to BigQuery'),
+    api.post_process(
+      post_process.MustRun, 'skip upload build stats to BigQuery'
+    ),
+    api.post_check(
+      lambda check, steps: check(
+        'build_stats' in steps['skip upload build stats to BigQuery'].logs
+      )
+    ),
     api.post_process(post_process.DropExpectation),
   )
