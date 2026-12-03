@@ -1,3 +1,8 @@
 file://recipes/recipe_modules/perf_dashboard/OWNERS
 cbruni@chromium.org
 alexschulze@chromium.org
+
+per-file crossbench.py=victorvianna@google.com
+per-file crossbench.expected/*=victorvianna@google.com
+per-file crossbench_web.py=victorvianna@google.com
+per-file crossbench_web.expected/*=victorvianna@google.com
