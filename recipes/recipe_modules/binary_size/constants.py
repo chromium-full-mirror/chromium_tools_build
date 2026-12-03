@@ -15,16 +15,8 @@ DEFAULT_COMPILE_TARGETS = [
   'chrome_public_minimal_apks',
 ]
 
-# Paths are relative to Chromium output directory.
+# Path is relative to Chromium output directory.
 DEFAULT_SIZE_CONFIG_JSON = 'config/ChromeAndWebView_size_config.json'
-# Release branches run this recipe from refs/heads/main but build sources that
-# only emit the Trichrome size config, so the default must depend on the
-# milestone being built.
-# TODO(crbug.com/532501271): Remove LEGACY_SIZE_CONFIG_JSON and the milestone
-# gating once no release branch older than M157 still runs android-binary-size
-# (M150 was the oldest one when this was added).
-LEGACY_SIZE_CONFIG_JSON = 'config/Trichrome_size_config.json'
-DEFAULT_SIZE_CONFIG_MILESTONE = 157
 
 EXPECTATIONS_STEP_NAME = 'Checking for expectation failures'
 
