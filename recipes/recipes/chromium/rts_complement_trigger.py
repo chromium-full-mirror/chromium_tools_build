@@ -4,13 +4,13 @@
 """Runs chromium/rts_complement_runner builds for the previous day's CQ builds.
 
 Runs once per night as a single long-running build. Finds the CQ builds from
-the previous MTV calendar day where RTS skipped tests, skips CQ builds already
-covered by a completed (SUCCESS or FAILURE) runner build, and queues the newest
-build per patchset, submitted patchsets first (queried in Gerrit) and builders
-interleaved round-robin. Then it runs up to `MAX_CONCURRENT_BUILDS` runner
-builds at a time, at most `MAX_CONCURRENT_PER_OS` per OS (retrying once on an
-`INFRA_FAILURE` that didn't time out), until the queue is empty or it's
-`deadline_hour` MTV.
+the previous 24h MTV window ending at `CQ_END_HOUR` (17:00 PT) where RTS
+skipped tests, skips CQ builds already covered by a completed (SUCCESS or
+FAILURE) runner build, and queues the newest build per patchset, submitted
+patchsets first (queried in Gerrit) and builders interleaved round-robin. Then
+it runs up to `MAX_CONCURRENT_BUILDS` runner builds at a time, at most
+`MAX_CONCURRENT_PER_OS` per OS (retrying once on an `INFRA_FAILURE` that didn't
+time out), until the queue is empty or it's `deadline_hour` MTV.
 
 Each runner gets its CQ orchestrator build ID (`cq_build_id`) and the CQ
 build's `$bootstrap/properties` so the polymorphic runner can bootstrap the
@@ -55,6 +55,8 @@ from RECIPE_MODULES.recipe_engine import (
 PROPERTIES = InputProperties
 
 
+# TODO: crbug.com/592657293 - Use zoneinfo once recipe_engine allowlists it and
+# bundles tzdata.
 class _USPacific(datetime.tzinfo):
   """America/Los_Angeles since 2007, as recipes can't use zoneinfo."""
 
@@ -92,9 +94,14 @@ class _USPacific(datetime.tzinfo):
 # the complement tests ran.
 COMPLETED_RUNNER_STATUSES = (common_pb.SUCCESS, common_pb.FAILURE)
 CQ_BUCKET = 'try'
-# MTV hour (America/Los_Angeles) after which no runners are launched, before
-# the CQ peak.
-DEADLINE_HOUR = 7
+# MTV hour (America/Los_Angeles) when the overnight window opens (02:05 UTC is
+# 18:05 PST / 19:05 PDT) and when the 24h CQ sweep ends (1h earlier so
+# in-flight CQ builds finish before the sweep).
+WINDOW_START_HOUR = 18
+CQ_END_HOUR = WINDOW_START_HOUR - 1
+# MTV hour (America/Los_Angeles) after which no runners are launched, so
+# in-flight runners drain before the 06:00 PT ramp.
+DEADLINE_HOUR = 5
 GERRIT_BATCH_SIZE = 100
 LOOKBACK_HOURS = 24
 # Stops reading a builder after this many consecutive ineligible CQ builds.
@@ -156,27 +163,41 @@ class TEST_DEPS(RecipeTestApi):
 def _cq_time_range(
   api: DEPS, lookback_hours: int, deadline_hour: int
 ) -> tuple[common_pb.TimeRange, int]:
-  """Returns the `[00:00 MTV - lookback_hours, 00:00 MTV)` range and deadline.
+  """Returns the CQ search range and overnight deadline timestamp.
 
-  The deadline is today's `deadline_hour` MTV as a Unix timestamp, so a late or
-  re-run trigger doesn't run into the CQ peak. Fails if it already passed.
+  For the overnight window (`WINDOW_START_HOUR` MTV through next day's
+  `deadline_hour` MTV), `end_time` is that night's `CQ_END_HOUR` MTV (today's
+  if running at or after `WINDOW_START_HOUR`, yesterday's if running before
+  `WINDOW_START_HOUR`) and `start_time` is `lookback_hours` earlier using
+  wall-clock arithmetic (23h or 25h across a DST change, with no gap or
+  overlap). When `deadline_hour >= WINDOW_START_HOUR` (e.g. a daytime led
+  test), the deadline is today's `deadline_hour` MTV. Fails if `deadline_hour`
+  is out of range or the deadline already passed.
   """
+  if not 1 <= deadline_hour <= 23:
+    raise api.step.StepFailure('deadline_hour must be in 1..23')
   now = api.time.utcnow().replace(tzinfo=datetime.timezone.utc)
-  midnight = now.astimezone(MTV_TZ).replace(
-    hour=0, minute=0, second=0, microsecond=0, fold=0
-  )
-  deadline = int(midnight.replace(hour=deadline_hour).timestamp())
+  now_mtv = now.astimezone(MTV_TZ)
+  midnight = now_mtv.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+  in_evening = now_mtv.hour >= WINDOW_START_HOUR
+  if deadline_hour < WINDOW_START_HOUR and in_evening:
+    deadline_day = midnight + datetime.timedelta(days=1)
+  else:
+    deadline_day = midnight
+  deadline = int(deadline_day.replace(hour=deadline_hour, fold=0).timestamp())
   if now.timestamp() >= deadline:
     raise api.step.StepFailure(
       'deadline_hour already passed, no runners launched'
     )
-  # Wall-clock arithmetic, so 24 hours is the previous calendar day, 23 or 25
-  # hours long across a DST change, with no gap or overlap.
-  start = midnight - datetime.timedelta(hours=lookback_hours)
+  end_day = midnight if in_evening else midnight - datetime.timedelta(days=1)
+  end = end_day.replace(hour=CQ_END_HOUR, fold=0)
+  # Wall-clock arithmetic, so 24 hours is 23 or 25 hours across a DST change,
+  # with no gap or overlap between consecutive nights.
+  start = end - datetime.timedelta(hours=lookback_hours)
   return (
     common_pb.TimeRange(
       start_time=timestamp_pb2.Timestamp(seconds=int(start.timestamp())),
-      end_time=timestamp_pb2.Timestamp(seconds=int(midnight.timestamp())),
+      end_time=timestamp_pb2.Timestamp(seconds=int(end.timestamp())),
     ),
     deadline,
   )
@@ -822,12 +843,17 @@ def GenTests(api: TEST_DEPS):
       == [{'startTime': start_time, 'endTime': end_time}]
     )
 
+  def utc_seed(*args):
+    return api.time.seed(
+      datetime.datetime(*args, tzinfo=datetime.timezone.utc).timestamp()
+    )
+
   trigger_build = api.buildbucket.ci_build(
     project='chromium',
     bucket='try',
     builder='rts-complement-trigger',
-    execution_timeout=15 * 3600,
-  )
+    execution_timeout=19 * 3600,
+  ) + utc_seed(2012, 5, 15, 2, 5)
 
   win_builds = [
     cq_build(6, change=1001, patchset=1),
@@ -1063,14 +1089,15 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
 
-  # The clock starts at 06:18 PDT and moves 25 minutes per read, so the 07:00
+  # The clock starts at 04:18 PDT and moves 25 minutes per read, so the 05:00
   # PDT deadline passes after the first queued build (3) is read, and its
   # INFRA_FAILURE runner isn't retried.
   yield api.test(
     'deadline',
     trigger_build,
+    utc_seed(2012, 5, 14, 10, 53),
     api.properties(
-      InputProperties(builders=['win-rel'], deadline_hour=7, search_limit=3)
+      InputProperties(builders=['win-rel'], deadline_hour=5, search_limit=3)
     ),
     api.time.step(1500),
     search([cq_build(1), cq_build(2), cq_build(3)]),
@@ -1110,12 +1137,13 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
 
-  # A trigger that starts at 05:53 PDT, after a 04:00 PDT deadline, fails
-  # immediately before searching Buildbucket or Gerrit.
+  # A trigger that starts at 05:53 PDT, after the 05:00 PDT deadline and before
+  # the 18:00 PDT evening window, fails immediately before searching.
   yield api.test(
     'after_deadline',
     trigger_build,
-    api.properties(InputProperties(builders=['win-rel'], deadline_hour=4)),
+    utc_seed(2012, 5, 14, 12, 53),
+    api.properties(InputProperties(builders=['win-rel'])),
     api.post_check(post_process.DoesNotRun, find_step),
     api.post_check(post_process.DoesNotRun, 'find covered CQ builds'),
     api.post_check(post_process.DoesNotRun, 'read builder platforms'),
@@ -1128,16 +1156,28 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
 
-  def utc_seed(*args):
-    return api.time.seed(
-      datetime.datetime(*args, tzinfo=datetime.timezone.utc).timestamp()
+  # Out-of-range deadline_hour values fail immediately before searching.
+  for name, deadline_h in (
+    ('deadline_hour_negative', -1),
+    ('deadline_hour_out_of_range', 24),
+  ):
+    yield api.test(
+      name,
+      trigger_build,
+      api.properties(InputProperties(deadline_hour=deadline_h)),
+      api.post_check(post_process.DoesNotRun, find_step),
+      api.post_check(
+        post_process.SummaryMarkdown, 'deadline_hour must be in 1..23'
+      ),
+      api.expect_status('FAILURE'),
+      api.post_process(post_process.DropExpectation),
     )
 
-  # On the Sunday DST starts, 14:05 UTC is 07:05 PDT, past the 07:00 deadline.
+  # On the Sunday DST starts, 12:05 UTC is 05:05 PDT, past the 05:00 deadline.
   yield api.test(
     'dst_start_after_deadline',
     trigger_build,
-    utc_seed(2026, 3, 8, 14, 5),
+    utc_seed(2026, 3, 8, 12, 5),
     api.post_check(post_process.DoesNotRun, find_step),
     api.post_check(
       post_process.SummaryMarkdown,
@@ -1147,26 +1187,104 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
 
-  # The day DST starts is 23 hours long.
-  yield api.test(
-    'dst_start_day',
-    trigger_build,
-    utc_seed(2026, 3, 9, 8, 5),
-    api.post_check(
-      check_create_time, '2026-03-08T08:00:00Z', '2026-03-09T07:00:00Z'
+  # Overnight 24h CQ sweep ranges on 23h/25h DST days (no gap or overlap with
+  # the preceding crossing night) and post-midnight retries (including fold=1
+  # during the repeated 01:xx fall-back hour).
+  for name, seed_args, start_time, end_time in (
+    (
+      'dst_start_day',
+      (2026, 3, 9, 2, 5),
+      '2026-03-08T01:00:00Z',
+      '2026-03-09T00:00:00Z',
     ),
-    api.post_process(post_process.DropExpectation),
-  )
+    (
+      'dst_end_fold1_retry',
+      (2026, 11, 1, 9, 30),
+      '2026-10-31T00:00:00Z',
+      '2026-11-01T00:00:00Z',
+    ),
+    (
+      'dst_end_day',
+      (2026, 11, 2, 2, 5),
+      '2026-11-01T00:00:00Z',
+      '2026-11-02T01:00:00Z',
+    ),
+    (
+      'after_midnight_retry',
+      (2026, 11, 2, 9, 30),
+      '2026-11-01T00:00:00Z',
+      '2026-11-02T01:00:00Z',
+    ),
+  ):
+    yield api.test(
+      name,
+      trigger_build,
+      utc_seed(*seed_args),
+      api.post_check(check_create_time, start_time, end_time),
+      api.post_process(post_process.DropExpectation),
+    )
 
-  # On the Sunday DST ends, 14:30 UTC is 06:30 PST, before the 07:00 deadline.
+  # Evening runs crossing DST compute next-day 05:00 PT in the post-transition
+  # offset: utc_seed is 5h before 02:05 UTC (utcnow advances by step), so the
+  # 2nd worker hits 12:05 UTC: past 05:00 PDT (12:00 UTC) on spring-forward
+  # (1 launched) but before 05:00 PST (13:00 UTC) on fall-back (2 launched,
+  # 3rd stops at 17:05 UTC). Distinct builders avoid MAX_CONCURRENT_PER_OS=2
+  # masking the 3rd worker's deadline check.
+  overnight_builds = [
+    cq_build(1, 'linux-rel'),
+    cq_build(2, 'mac-rel'),
+    cq_build(3, 'win-rel'),
+  ]
+  for name, seed_args, start_time, end_time, launched_count in (
+    (
+      'overnight_dst_start_deadline',
+      (2026, 3, 7, 21, 5),
+      '2026-03-07T01:00:00Z',
+      '2026-03-08T01:00:00Z',
+      1,
+    ),
+    (
+      'overnight_dst_end_deadline',
+      (2026, 10, 31, 21, 5),
+      '2026-10-31T00:00:00Z',
+      '2026-11-01T00:00:00Z',
+      2,
+    ),
+  ):
+    yield api.test(
+      name,
+      trigger_build,
+      utc_seed(*seed_args),
+      api.time.step(5 * 3600),
+      search(overnight_builds),
+      read(*overnight_builds[:launched_count]),
+      api.post_check(check_create_time, start_time, end_time),
+      *(
+        api.post_check(
+          post_process.DoesNotRun,
+          f'trigger {b.builder.builder} ({b.id}).read CQ build',
+        )
+        for b in overnight_builds[launched_count:]
+      ),
+      api.post_check(
+        post_process.SummaryMarkdown,
+        f'CQ builds queued: 3 (last 24h)\n\n'
+        f'Runners launched: {launched_count}\n\n'
+        f'Not run: {len(overnight_builds) - launched_count}',
+      ),
+      api.post_process(post_process.DropExpectation),
+    )
+
+  # On the Sunday DST ends, 12:30 UTC is 04:30 PST, before the 05:00 deadline,
+  # and sweeps Saturday night's [17:00 PDT, 17:00 PDT) window.
   yield api.test(
     'dst_end_before_deadline',
     trigger_build,
-    utc_seed(2026, 11, 1, 14, 30),
+    utc_seed(2026, 11, 1, 12, 30),
     search([cq_build(1)]),
     read(cq_build(1)),
     api.post_check(
-      check_create_time, '2026-10-31T07:00:00Z', '2026-11-01T07:00:00Z'
+      check_create_time, '2026-10-31T00:00:00Z', '2026-11-01T00:00:00Z'
     ),
     api.post_check(
       post_process.SummaryMarkdown,
@@ -1175,14 +1293,33 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
 
-  # The day DST ends is 25 hours long.
+  # A manual daytime run with deadline_hour >= WINDOW_START_HOUR (e.g. led test
+  # at 14:00 PST with deadline_hour=23) runs and sweeps yesterday's 17:00 PT
+  # window.
   yield api.test(
-    'dst_end_day',
+    'daytime_custom_deadline',
     trigger_build,
-    utc_seed(2026, 11, 2, 8, 5),
+    utc_seed(2026, 11, 2, 22, 0),
+    api.properties(InputProperties(deadline_hour=23)),
     api.post_check(
-      check_create_time, '2026-11-01T07:00:00Z', '2026-11-02T08:00:00Z'
+      check_create_time, '2026-11-01T00:00:00Z', '2026-11-02T01:00:00Z'
     ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # In the evening, deadline_hour >= WINDOW_START_HOUR stays same-day instead
+  # of wrapping to tomorrow (e.g. 18:05 PST with deadline_hour=18 fails).
+  yield api.test(
+    'evening_same_day_deadline_passed',
+    trigger_build,
+    utc_seed(2026, 11, 2, 2, 5),
+    api.properties(InputProperties(deadline_hour=18)),
+    api.post_check(post_process.DoesNotRun, find_step),
+    api.post_check(
+      post_process.SummaryMarkdown,
+      'deadline_hour already passed, no runners launched',
+    ),
+    api.expect_status('FAILURE'),
     api.post_process(post_process.DropExpectation),
   )
 
@@ -1318,7 +1455,7 @@ def GenTests(api: TEST_DEPS):
     ),
     api.step_data(
       'trigger win-rel (2).collect (attempt 1).wait',
-      times_out_after=15 * 3600 + 1,
+      times_out_after=19 * 3600 + 1,
     ),
     api.buildbucket.simulated_collect_output(
       [
@@ -1403,6 +1540,7 @@ def GenTests(api: TEST_DEPS):
     api.buildbucket.try_build(
       project='chromium', bucket='try.shadow', builder='win-rel'
     ),
+    utc_seed(2012, 5, 15, 2, 5),
     api.properties(
       InputProperties(builders=['win-rel', 'mac-rel'], build_limit=2),
       **{'$recipe_engine/led': {'shadowed_bucket': 'try'}},

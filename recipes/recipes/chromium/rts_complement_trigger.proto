@@ -25,7 +25,9 @@ message InputProperties {
 
   // MTV hour (America/Los_Angeles, 1-23) after which no new runner builds are
   // launched, so the complement tests give the capacity back before the CQ
-  // peak. It only gates launches: running ones are still collected until they
-  // finish or hit the runner's builder timeout. Defaults to 7.
+  // peak. Values < 18 wrap to the next day only for runs at or after 18:00 PT;
+  // otherwise the deadline stays same-day. It only gates launches: running
+  // ones are still collected until they finish or hit the runner's builder
+  // timeout. Defaults to 5.
   int32 deadline_hour = 5;
 }
