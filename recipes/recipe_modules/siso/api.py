@@ -26,7 +26,7 @@ _MAX_COMPILE_FAILURES = 'Max-Compile-Failures'
 _MISSING_DEPS = 'Missing-Deps'
 
 _WEIGHTS_CIPD_PACKAGE = 'build/siso/experimental/weights'
-_DEFAULT_WEIGHTS_VERSION = 'version:stage1-v3-reordered-rules'
+_DEFAULT_WEIGHTS_VERSION = 'date:2026-12-02'
 
 _BINARY_REPORT_FILES = frozenset(
   {
