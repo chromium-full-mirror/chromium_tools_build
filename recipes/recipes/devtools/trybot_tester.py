@@ -6,7 +6,11 @@
 
 from PB.go.chromium.org.luci.buildbucket.proto import build as build_pb2
 from PB.go.chromium.org.luci.buildbucket.proto import common as common_pb
-from recipe_engine.post_process import DoesNotRunRE, DropExpectation
+from recipe_engine.post_process import (
+  DoesNotRunRE,
+  DropExpectation,
+  MustRun,
+)
 
 from google.protobuf import json_format
 from google.protobuf import struct_pb2
@@ -16,6 +20,7 @@ from PB.recipes.build.devtools.trybot_tester import InputProperties
 from RECIPE_MODULES.build.devtools.api_tests_runner import ApiTests
 from RECIPE_MODULES.build.devtools.commons import SwarmingTrigger
 from RECIPE_MODULES.build.devtools.e2e_tests_runner import E2ETests
+from RECIPE_MODULES.build.devtools.for_agents_tests_runner import ForAgentsTests
 from RECIPE_MODULES.build.devtools.test_phases import run_test_pipelines
 from RECIPE_MODULES.build.devtools.unit_tests_runner import UnitTests
 from RECIPE_MODULES.build.devtools.scripts_tests_runner import ScriptsTests
@@ -120,6 +125,7 @@ def RunSteps(api: DEPS, properties):
     ApiTests(api, trigger, builder_config, 'API Tests'),
     E2ETests(api, trigger, builder_config, 'E2E Tests'),
     ScriptsTests(api, trigger, builder_config, 'Scripts Tests', target_os),
+    ForAgentsTests(api, trigger, builder_config, 'For Agents Tests'),
   ]
   tests = [t for t in tests if not t.skip()]
 
@@ -199,4 +205,26 @@ def GenTests(api: TEST_DEPS):
     api.post_process(DoesNotRunRE, 'find new tests.*'),
     api.post_process(DropExpectation),
     status='FAILURE',
+  )
+
+  yield test(
+    'for agents flake detection',
+    subbuild_data(
+      {
+        'compilator_properties': {
+          'cas_digest': '1234567/890',
+          'affected_files': ['for_agents/tests/sample.test.ts'],
+        },
+      }
+    ),
+    api.post_process(
+      MustRun,
+      'Pipeline For Agents Tests.Run tests.Trigger For Agents Tests',
+    ),
+    api.post_process(
+      MustRun,
+      'Pipeline For Agents Tests.Detect flakes in new tests.'
+      'Trigger For Agents Tests (flake detection)',
+    ),
+    api.post_process(DropExpectation),
   )
