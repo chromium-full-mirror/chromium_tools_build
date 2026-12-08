@@ -7,10 +7,14 @@ import re
 import textwrap
 
 from recipe_engine.post_process import (
+  DoesNotRun,
   DropExpectation,
-  StepCommandContains,
+  MustRun,
   StatusFailure,
   StatusSuccess,
+  StepCommandContains,
+  StepCwdEquals,
+  StepEnvContains,
 )
 from packaging.version import parse
 
@@ -91,7 +95,6 @@ def RunSteps(api: DEPS):
     kzip_name = '%s.kzip' % result.properties['got_revision']
 
   build_dir = checkout_dir / 'build'
-  kzip_loc = checkout_dir / kzip_name
   go_mod_files = api.file.glob_paths(
     'find go.mod files',
     build_dir,
@@ -100,16 +103,17 @@ def RunSteps(api: DEPS):
   if not go_mod_files:
     raise api.step.StepFailure('No go.mod files found in the repository.')
 
-  targets = []
-  targets_dir = []
+  modules = []
   go_version = '1.26'
   for mod_file in go_mod_files:
     mod_text = api.file.read_text('read %s' % mod_file, mod_file)
     match = MODULE_RE.search(mod_text)
     if not match:
       raise api.step.StepFailure('Did not detect Modules for %s' % mod_file)
-    targets.append(match.group(1) + '/...')
-    targets_dir.append(api.path.basename(api.path.dirname(mod_file)))
+    mod_dir = api.path.dirname(mod_file)
+    modules.append(
+      (mod_dir, api.path.basename(mod_dir), match.group(1) + '/...')
+    )
     match = GO_VERSION_RE.search(mod_text)
     if not match:
       raise api.step.StepFailure('Did not detect Go version for %s' % mod_file)
@@ -125,6 +129,7 @@ def RunSteps(api: DEPS):
   api.cipd.ensure(seccomp_dir, ensure_file)
   base_env = {
     'KYTHE_ROOT_DIRECTORY': build_dir,
+    'GOWORK': 'off',
     'CGO_ENABLED': '1',
     'CGO_CFLAGS': f'-I{seccomp_dir}/include',
     'CGO_LDFLAGS': f'-L{seccomp_dir}/lib -lseccomp',
@@ -134,33 +139,38 @@ def RunSteps(api: DEPS):
     'PKG_CONFIG_PATH': [seccomp_dir / 'lib' / 'pkgconfig'],
   }
 
-  # KYTHE_ROOT_DIRECTORY makes sub modules relpath to build repo root.
+  kzip_dir = api.path.mkdtemp('go_kzips')
+
+  @api.time.exponential_retry(retries=2, delay=datetime.timedelta(seconds=5))
+  def _generate_go_kzip(mod_name, target, mod_kzip):
+    api.step(
+      f'generate go kzip ({mod_name})',
+      [
+        kythe_bin,
+        '--corpus',
+        'chromium.googlesource.com/build//main',
+        '--use_default_corpus_for_stdlib=true',
+        '--use_default_corpus_for_deps=true',
+        '--output',
+        mod_kzip,
+        target,
+      ],
+    )
+
+  # Extract each module against its own go.mod rather than creating a repo-wide
+  # go.work. KYTHE_ROOT_DIRECTORY keeps extracted paths relative to build_dir.
+  mod_kzips = []
   with (
     api.golang(version=go_version),
-    api.context(cwd=build_dir, env=base_env, env_prefixes=env_prefixes),
+    api.context(env=base_env, env_prefixes=env_prefixes),
   ):
-    # Without go.work we have to loop multiple directories and merge kzips.
-    api.file.remove('remove existing go.work', build_dir / 'go.work')
-    api.file.remove('remove existing go.work.sum', build_dir / 'go.work.sum')
-    api.step('init go modules', ['go', 'work', 'init'] + targets_dir)
+    for mod_dir, mod_name, target in modules:
+      mod_kzip = kzip_dir / f'{mod_name}.kzip'
+      with api.context(cwd=mod_dir):
+        _generate_go_kzip(mod_name, target, mod_kzip)
+      mod_kzips.append(mod_kzip)
 
-    @api.time.exponential_retry(retries=2, delay=datetime.timedelta(seconds=5))
-    def _generate_go_kzip():
-      api.step(
-        'generate go kzip',
-        [
-          kythe_bin,
-          '--corpus',
-          'chromium.googlesource.com/build//main',
-          '--use_default_corpus_for_stdlib=true',
-          '--use_default_corpus_for_deps=true',
-          '--output',
-          kzip_loc,
-        ]
-        + targets,
-      )
-
-    _generate_go_kzip()
+  kzip_loc = api.codesearch.run_kzip_merge(*mod_kzips)
 
   api.gsutil.upload(
     name='upload kythe index pack',
@@ -223,21 +233,65 @@ def GenTests(api: TEST_DEPS):
               )''')
       ),
     ),
-    api.step_data('generate go kzip', retcode=1),
+    api.step_data('generate go kzip (siso)', retcode=1),
     api.post_process(
       StepCommandContains,
       'ensure_installed (3)',
       ['infra/3pp/tools/go/${platform} version:3@1.26.2'],
     ),
     api.post_process(
-      StepCommandContains,
+      DoesNotRun,
+      'remove existing go.work',
+      'remove existing go.work.sum',
       'init go modules',
-      ['go', 'work', 'init', 'bench', 'kajiya', 'siso'],
+    ),
+    *[
+      check
+      for mod in ('bench', 'kajiya', 'siso')
+      for check in (
+        api.post_process(
+          StepCwdEquals,
+          f'generate go kzip ({mod})',
+          f'[CACHE]/builder/build/{mod}',
+        ),
+        api.post_process(
+          StepEnvContains,
+          f'generate go kzip ({mod})',
+          {
+            'KYTHE_ROOT_DIRECTORY': '[CACHE]/builder/build',
+            'GOWORK': 'off',
+          },
+        ),
+        api.post_process(
+          StepCommandContains,
+          f'generate go kzip ({mod})',
+          [
+            '--output',
+            f'[CLEANUP]/go_kzips_tmp_1/{mod}.kzip',
+            f'go.chromium.org/build/{mod}/...',
+          ],
+        ),
+      )
+    ],
+    api.post_process(MustRun, 'generate go kzip (siso) (2)'),
+    api.post_process(
+      StepCommandContains,
+      'merge kzips',
+      [
+        'merge',
+        '--encoding',
+        'PROTO',
+        '--output',
+        '[CLEANUP]/tmp_tmp_1',
+        '[CLEANUP]/go_kzips_tmp_1/bench.kzip',
+        '[CLEANUP]/go_kzips_tmp_1/kajiya.kzip',
+        '[CLEANUP]/go_kzips_tmp_1/siso.kzip',
+      ],
     ),
     api.post_process(
       StepCommandContains,
-      'generate go kzip',
-      ['go.chromium.org/build/kajiya/...', 'go.chromium.org/build/siso/...'],
+      'gsutil upload kythe index pack',
+      ['[CLEANUP]/tmp_tmp_1'],
     ),
     api.post_process(StatusSuccess),
     api.post_process(DropExpectation),
