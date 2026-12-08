@@ -133,6 +133,10 @@ def RunSteps(api: DEPS):
     / 'rts'
     / 'interactive_ui_tests_inverted.filter'
   )
+  custom_filter_dir = api.path.cleanup_dir / 'gen' / 'rts_experimental'
+  assert api.chromium_rts.get_filter_file_path(
+    api.path.cleanup_dir, parent_test, filter_dir=custom_filter_dir
+  ) == (custom_filter_dir / 'interactive_ui_tests.filter')
   assert (
     api.chromium_rts.get_filter_file_path(api.path.cleanup_dir, derivative_test)
     is None
@@ -181,6 +185,9 @@ def RunSteps(api: DEPS):
     / 'rts'
     / 'ios_chrome_unittests_inverted.filter'
   )
+  assert api.chromium_rts.get_filter_file_path(
+    api.path.cleanup_dir, ios_sim_test, filter_dir=custom_filter_dir
+  ) == (custom_filter_dir / 'ios_chrome_unittests.filter')
 
   non_ios_variant = SwarmingIsolatedScriptTestSpec.create(
     name='webview_cts_tests instant_mode',

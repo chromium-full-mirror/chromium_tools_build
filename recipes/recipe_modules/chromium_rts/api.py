@@ -77,19 +77,23 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     build_dir: Path,
     test: Test,
     inverted: bool = False,
+    filter_dir: Path | None = None,
   ) -> Path | None:
-    """Returns the path to the RTS filter file for a test."""
+    """Returns the path to the RTS filter file for a test.
+
+    When filter_dir is provided, it replaces the default
+    filter_file_dir(build_dir) path.
+    """
+    base_dir = filter_dir or self.filter_file_dir(build_dir)
     target_name = self._get_isolate_target(test)
     suffix = '_inverted' if inverted else ''
     if self._is_ios_simulator_suite(test, target_name):
-      return self.filter_file_dir(build_dir) / f'{target_name}{suffix}.filter'
+      return base_dir / f'{target_name}{suffix}.filter'
     # Derivative suites sharing a target/isolate with a parent suite should not
     # look for or associate filter files unless RTS filtering is enabled.
     if test.canonical_name != target_name and not test.enable_rts_filtering:
       return None
-    return (
-      self.filter_file_dir(build_dir) / f'{test.canonical_name}{suffix}.filter'
-    )
+    return base_dir / f'{test.canonical_name}{suffix}.filter'
 
   def _disable_rts_with_reason(
     self,
@@ -133,57 +137,75 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
       if not model_dir or self._rts_disabled:
         return
 
-      filter_file_dir = self.filter_file_dir(build_dir)
-      exe_name = 'rts-chromium'
-      if self.m.platform.is_win:
-        exe_name += '.exe'
-      exec_path = model_dir / exe_name
-
-      cmd = [
-        exec_path,
-        'select',
-        '-checkout',
-        src_dir,
-        '-model-dir',
-        model_dir,
-        '-out',
-        filter_file_dir,
-        '-changed-files-path',
-        self.m.raw_io.input_text('\n'.join(affected_files)),
-        '-target-change-recall',
-        str(DEFAULT_TARGET_CHANGE_RECALL),
-        '-change-ref',
-        'HEAD~',
-        '-gen-inverse',
-      ]
-      if valid_targets:
-        cmd.extend(
-          [
-            '-expected-targets-path',
-            self.m.raw_io.input_text('\n'.join(valid_targets)),
-          ]
-        )
-
-      step_result = self.m.step(
-        'generate chromium-rts filter files',
-        cmd,
-        stderr=self.m.raw_io.output_text(add_output_log=True, name='stderr'),
+      self._run_rts_select(
+        src_dir=src_dir,
+        model_dir=model_dir,
+        out_dir=self.filter_file_dir(build_dir),
+        affected_files=affected_files,
+        valid_targets=valid_targets,
+        step_name='generate chromium-rts filter files',
       )
-
-      if step_result.stderr:
-        warnings = [
-          line
-          for line in step_result.stderr.splitlines()
-          if 'unable to generate filter file for' in line
-        ]
-        if warnings:
-          step_result.presentation.step_text = '\n'.join(warnings)
     except Exception as e:
       self._disable_rts_with_reason(
         e,
         'RTS filter generation failed, falling back to all tests',
         self.m.step.active_result.presentation,
       )
+
+  def _run_rts_select(
+    self,
+    src_dir: Path,
+    model_dir: Path,
+    out_dir: Path,
+    affected_files: list[str],
+    valid_targets: list[str],
+    step_name: str,
+  ) -> None:
+    """Runs rts-chromium select to generate filter files into out_dir."""
+    exe_name = 'rts-chromium'
+    if self.m.platform.is_win:
+      exe_name += '.exe'
+    exec_path = model_dir / exe_name
+
+    cmd = [
+      exec_path,
+      'select',
+      '-checkout',
+      src_dir,
+      '-model-dir',
+      model_dir,
+      '-out',
+      out_dir,
+      '-changed-files-path',
+      self.m.raw_io.input_text('\n'.join(affected_files)),
+      '-target-change-recall',
+      str(DEFAULT_TARGET_CHANGE_RECALL),
+      '-change-ref',
+      'HEAD~',
+      '-gen-inverse',
+    ]
+    if valid_targets:
+      cmd.extend(
+        [
+          '-expected-targets-path',
+          self.m.raw_io.input_text('\n'.join(valid_targets)),
+        ]
+      )
+
+    step_result = self.m.step(
+      step_name,
+      cmd,
+      stderr=self.m.raw_io.output_text(add_output_log=True, name='stderr'),
+    )
+
+    if step_result.stderr:
+      warnings = [
+        line
+        for line in step_result.stderr.splitlines()
+        if 'unable to generate filter file for' in line
+      ]
+      if warnings:
+        step_result.presentation.step_text = '\n'.join(warnings)
 
   def _get_banned_suites(self) -> set[str] | None:
     """Loads and resolves the banned suites for the current builder."""
@@ -212,20 +234,32 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
       )
       return None
 
+  def _fetch_rts_model_cipd(
+    self,
+    cipd_ref: str,
+    install_dir: Path,
+    step_name: str,
+  ) -> str:
+    """Installs an RTS model CIPD ref and returns its instance ID."""
+    platform = self.m.cipd.platform
+    package_name = RTS_MODEL_CIPD_PREFIX + platform
+    ensure_file = self.m.cipd.EnsureFile()
+    ensure_file.add_package(package_name, cipd_ref)
+    model_pins = self.m.cipd.ensure(install_dir, ensure_file, name=step_name)
+    instance_id = model_pins[''][0].instance_id
+    self.m.step.active_result.presentation.step_text = (
+      f'instance_id: {instance_id}'
+    )
+    return instance_id
+
   def _fetch_chromium_rts_model(self) -> Path | None:
-    """Fetches the RTS model from CIPD."""
+    """Fetches the prod RTS model from CIPD."""
     try:
       install_dir = self.m.path.cleanup_dir / 'rts-model'
-      platform = self.m.cipd.platform
-      package_name = RTS_MODEL_CIPD_PREFIX + platform
-      ensure_file = self.m.cipd.EnsureFile()
-      ensure_file.add_package(package_name, 'prod')
-      prod_model_pins = self.m.cipd.ensure(
-        install_dir, ensure_file, name='install RTS model'
-      )
-      instance_id = prod_model_pins[''][0].instance_id
-      self.m.step.active_result.presentation.step_text = (
-        f'instance_id: {instance_id}'
+      instance_id = self._fetch_rts_model_cipd(
+        cipd_ref='prod',
+        install_dir=install_dir,
+        step_name='install RTS model',
       )
       self.m.step.active_result.presentation.properties['rts_model_version'] = (
         instance_id
