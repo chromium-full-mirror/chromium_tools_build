@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import itertools
-
 from recipe_engine import post_process
 from recipe_engine.config_types import Path
 from recipe_engine.post_process import LogEquals
@@ -173,30 +171,35 @@ def filter_runtime_deps(
   return result
 
 
-# How many elements to return per batch by `batched()`.
+# Maximum total argument length (in characters) per batch returned by
+# `batched()`.
 #
-# Picked by checking how many arguments was finally too much for the Windows
-# command line in https://crbug.com/1477042: 629!
-BATCH_SIZE = 500
+# Windows `CreateProcess` caps the entire command line at 32,767 characters
+# (https://crbug.com/1477042, https://crbug.com/593485163). Leaving ~8,700
+# characters of headroom covers the executable path, flags, and build
+# directory while keeping `compile` within two invocations on Windows.
+MAX_BATCH_CHARS = 24000
 
 
 def batched(iterable):
-  """Batch `iterable` into lists of length `BATCH_SIZE`.
+  """Batch `iterable` into lists fitting within `MAX_BATCH_CHARS`.
 
-  The last batch may be shorter.
-
-  For example, for `BATCH_SIZE == 3`, `batched('ABCDEFG')` yields:
-
-    ['A', 'B', 'C']
-    ['D', 'E', 'F']
-    ['G']
-
-  Shamelessly cribbed from the `itertools` python module's docs.
+  Each item is budgeted as `len(str(item)) + 3` characters to account for
+  worst-case quoting and the separating space in a command line. An item
+  exceeding `MAX_BATCH_CHARS` on its own is yielded as a single-element batch.
   """
-  it = iter(iterable)
-
-  # `islice(it, n)` returns an iterator over the first `n` elements of `it`.
-  while batch := list(itertools.islice(it, BATCH_SIZE)):
+  batch = []
+  batch_chars = 0
+  for item in iterable:
+    # Reserve 3 extra chars per argument for potential quotes and a space.
+    item_chars = len(str(item)) + 3
+    if batch and batch_chars + item_chars > MAX_BATCH_CHARS:
+      yield batch
+      batch = []
+      batch_chars = 0
+    batch.append(item)
+    batch_chars += item_chars
+  if batch:
     yield batch
 
 
@@ -1118,44 +1121,41 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
 
+  android_many_libs = [f'libtarget{i:03}__library.so' for i in range(400)]
+
+  def check_android_strip_batches(check, steps):
+    strip_steps = [
+      step_data
+      for name, step_data in steps.items()
+      if name.startswith('keep only debug info in unstripped fuzzer libraries')
+    ]
+    check(len(strip_steps) >= 2)
+    stripped_paths = []
+    for step_data in strip_steps:
+      check(
+        step_data.cmd[:2]
+        == [
+          '[CACHE]/builder/src/third_party/llvm-build/Release+Asserts/bin/'
+          'llvm-strip',
+          '--only-keep-debug',
+        ]
+      )
+      batch_paths = step_data.cmd[2:]
+      check(len(' '.join(batch_paths)) <= MAX_BATCH_CHARS)
+      stripped_paths.extend(batch_paths)
+    check(
+      stripped_paths
+      == [f'{android_build_dir}/lib.unstripped/{f}' for f in android_many_libs]
+    )
+
   yield api.test(
     'android_strip_unstripped_libraries_many_libraries',
     android_ci_build(),
     api.step_data(
       'find unstripped fuzzer libraries',
-      api.file.glob_paths(
-        [f'libtarget{i:03}__library.so' for i in range(BATCH_SIZE + 1)]
-      ),
+      api.file.glob_paths(android_many_libs),
     ),
-    api.post_check(
-      post_process.MustRun,
-      'keep only debug info in unstripped fuzzer libraries',
-    ),
-    api.post_check(
-      post_process.MustRun,
-      'keep only debug info in unstripped fuzzer libraries (2)',
-    ),
-    api.post_check(
-      post_process.DoesNotRun,
-      'keep only debug info in unstripped fuzzer libraries (3)',
-    ),
-    api.post_check(
-      lambda check, steps: check(
-        len(steps['keep only debug info in unstripped fuzzer libraries'].cmd)
-        == 2 + BATCH_SIZE
-      )
-    ),
-    api.post_check(
-      post_process.StepCommandEquals,
-      'keep only debug info in unstripped fuzzer libraries (2)',
-      [
-        '[CACHE]/builder/src/third_party/llvm-build/Release+Asserts/bin/'
-        'llvm-strip',
-        '--only-keep-debug',
-        f'{android_build_dir}/lib.unstripped/'
-        f'libtarget{BATCH_SIZE:03}__library.so',
-      ],
-    ),
+    api.post_check(check_android_strip_batches),
     api.post_process(post_process.DropExpectation),
   )
 
@@ -1630,6 +1630,24 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DoesNotRun, 'clobber'),
   )
 
+  def gn_ls_step_data(labels, label_to_output):
+    return [
+      api.step_data(
+        'list gn targets' if i == 0 else f'list gn targets ({i + 1})',
+        stdout=api.raw_io.output_text(
+          '\n'.join(label_to_output[label] for label in batch)
+        ),
+      )
+      for i, batch in enumerate(batched(labels))
+    ]
+
+  many_labels = [
+    f'//foo/bar:fuzz_target_with_long_name_{i:04}_fuzzer' for i in range(1200)
+  ]
+  many_label_to_output = {
+    label: label.split(':', 1)[1] for label in many_labels
+  }
+
   yield api.test(
     'basic_linux_tryjob_with_compile_many_targets',
     api.chromium_tests_builder_config.try_build(
@@ -1657,31 +1675,12 @@ def GenTests(api: TEST_DEPS):
     ),
     api.step_data(
       'calculate all_fuzzers',
-      stdout=api.raw_io.output_text(
-        '\n'.join(f'//foo/bar:target{i}' for i in range(1500))
-      ),
+      stdout=api.raw_io.output_text('\n'.join(many_labels)),
     ),
     api.step_data(
       'calculate no_clusterfuzz', stdout=api.raw_io.output_text('')
     ),
-    api.step_data(
-      'list gn targets',
-      stdout=api.raw_io.output_text(
-        '\n'.join(f'target{i}' for i in range(500))
-      ),
-    ),
-    api.step_data(
-      'list gn targets (2)',
-      stdout=api.raw_io.output_text(
-        '\n'.join(f'target{i}' for i in range(500, 1000))
-      ),
-    ),
-    api.step_data(
-      'list gn targets (3)',
-      stdout=api.raw_io.output_text(
-        '\n'.join(f'target{i}' for i in range(1000, 1500))
-      ),
-    ),
+    *gn_ls_step_data(many_labels, many_label_to_output),
     # So many targets get batched into several gn ls invocations.
     api.post_check(post_process.MustRun, 'list gn targets'),
     api.post_check(post_process.MustRun, 'list gn targets (2)'),
@@ -1689,9 +1688,91 @@ def GenTests(api: TEST_DEPS):
     api.post_check(post_process.DoesNotRun, 'list gn targets (4)'),
     # Same goes for ninja invocations.
     api.post_check(post_process.MustRun, 'compile'),
-    api.post_check(post_process.MustRun, 'compile (3)'),
+    api.post_check(post_process.MustRun, 'compile (2)'),
     api.post_check(post_process.MustRun, 'compile (3)'),
     api.post_check(post_process.DoesNotRun, 'compile (4)'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # 500 long FuzzTest labels (~43.5 KB joined) exceed Windows CreateProcess's
+  # 32,767-character limit if batched purely by a count of 500.
+  win_long_labels = [
+    '//services/webnn:'
+    f'webnn_graph_impl_fuzzer_GPU_DQElementWiseBinaryQ_{i:03}_fuzzer__generate'
+    for i in range(500)
+  ]
+  win_long_outputs = [
+    f'webnn_graph_impl_fuzzer_GPU_DQElementWiseBinaryQ_{i:03}_fuzzer.exe'
+    for i in range(500)
+  ]
+  win_label_to_output = dict(zip(win_long_labels, win_long_outputs))
+
+  # Reserve 8,000 chars of headroom below Windows CreateProcess's 32,767-char
+  # limit because simulated commands use shorter placeholder paths, omit Siso
+  # flags, and join with single spaces instead of worst-case quoting.
+  win_cmdline_limit_with_headroom = 32767 - 8000
+
+  def check_win_cmdlines_under_limit(check, steps):
+    listed_labels = []
+    compiled_outputs = []
+    for name, step_data in steps.items():
+      if name.startswith('list gn targets') or name.startswith('compile'):
+        check(len(' '.join(step_data.cmd)) <= win_cmdline_limit_with_headroom)
+      if name.startswith('list gn targets'):
+        listed_labels.extend(
+          arg for arg in step_data.cmd if arg.startswith('//')
+        )
+      if name == 'compile' or name.startswith('compile ('):
+        compiled_outputs.extend(
+          arg
+          for arg in step_data.cmd
+          if arg.startswith('webnn_graph_impl_fuzzer_')
+        )
+    check(listed_labels == win_long_labels)
+    check(compiled_outputs == win_long_outputs)
+
+  yield api.test(
+    'win_tryjob_long_target_names_fit_cmdline_limit',
+    api.chromium_tests_builder_config.try_build(
+      builder_group='tryserver.chromium.win',
+      builder='win-libfuzzer-asan-rel',
+      builder_db=ctbc.BuilderDatabase.create(
+        {
+          'chromium.fuzz': {
+            'fuzz-ci-bot': ctbc.BuilderSpec.create(
+              chromium_config='chromium',
+              gclient_config='chromium',
+              chromium_config_kwargs={
+                'TARGET_PLATFORM': 'win',
+              },
+            ),
+          },
+        }
+      ),
+      try_db=ctbc.TryDatabase.create(
+        {
+          'tryserver.chromium.win': {
+            'win-libfuzzer-asan-rel': ctbc.TrySpec.create_for_single_mirror(
+              'chromium.fuzz', 'fuzz-ci-bot'
+            ),
+          },
+        }
+      ),
+    ),
+    api.platform.name('win'),
+    api.step_data(
+      'calculate all_fuzzers',
+      stdout=api.raw_io.output_text('\n'.join(win_long_labels)),
+    ),
+    api.step_data(
+      'calculate no_clusterfuzz', stdout=api.raw_io.output_text('')
+    ),
+    *gn_ls_step_data(win_long_labels, win_label_to_output),
+    api.post_check(post_process.MustRun, 'list gn targets'),
+    api.post_check(post_process.MustRun, 'list gn targets (2)'),
+    api.post_check(post_process.MustRun, 'compile'),
+    api.post_check(post_process.MustRun, 'compile (2)'),
+    api.post_check(check_win_cmdlines_under_limit),
     api.post_process(post_process.DropExpectation),
   )
 
