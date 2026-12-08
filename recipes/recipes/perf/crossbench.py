@@ -33,7 +33,6 @@ from RECIPE_MODULES.recipe_engine import (
 @dataclass
 class DEPS(RecipeScriptApi):
   bot_update: bot_update.API
-  buildbucket: buildbucket.API
   cas: cas.API
   code_coverage: code_coverage.API
   context: context.API
@@ -68,7 +67,6 @@ MOCK_VER = '131.0.6778.204'
 MOCK_URL = f'https://storage.googleapis.com/{ALLOWED_CFT_BUCKET}/{MOCK_VER}'
 # The prefix is used in the tests to identify whether they are running in CQ.
 _CAS_DIR_PREFIX = 'cq_archive_'
-_COVERAGE_BUCKET = 'code-coverage-data'
 _VERSION_RE = re.compile(r'^\d+(\.\d+)+$')
 
 
@@ -130,62 +128,14 @@ def RunSteps(api: DEPS):
         'Run End2End Tests',
         _wrap_resultdb(api, e2e_cmd),
       )
-      defer(upload_coverage, api, update_result.source_root.path, cas_archive)
+      if api.platform.is_linux:
+        defer(
+          api.code_coverage.process_lcov_coverage_data,
+          update_result.source_root.path,
+          lcov_file,
+        )
     finally:
       api.cas.archive('Copy End2End test logs to CAS', cas_archive, cas_archive)
-
-
-def upload_coverage(api: DEPS, source_dir, cas_archive):
-  if (
-    not api.platform.is_linux or not api.buildbucket.build.input.gerrit_changes
-  ):
-    return
-  with api.step.nest('Process coverage data'):
-    api.step(
-      'Sanitize lcov.info',
-      ['sed', '-i', '/^DA:0,/d', cas_archive / 'lcov.info'],
-    )
-    diff_mapping_path = cas_archive / 'diff_mapping.json'
-    api.file.write_json('Write diff mapping', diff_mapping_path, {})
-    metadata_dir = cas_archive / 'coverage_metadata'
-    api.file.ensure_directory('Ensure coverage metadata dir', metadata_dir)
-    api.step(
-      'Generate coverage metadata',
-      [
-        'vpython3',
-        api.code_coverage.resource(
-          'generate_coverage_metadata_for_javascript.py'
-        ),
-        '--src-path',
-        source_dir,
-        '--output-dir',
-        metadata_dir,
-        '--coverage-dir',
-        cas_archive,
-        '--diff-mapping-path',
-        diff_mapping_path,
-      ],
-    )
-    build = api.buildbucket.build
-    change = build.input.gerrit_changes[0]
-    builder = build.builder.builder
-    gs_path = (
-      f'presubmit/{change.host}/{change.change}/{change.patchset}/'
-      f'{build.builder.bucket}/{builder}/{build.id}/metadata'
-    )
-    api.gsutil.upload(
-      source=metadata_dir,
-      bucket=_COVERAGE_BUCKET,
-      dest=gs_path,
-      args=['-r'],
-      multithreaded=True,
-      name='Upload coverage metadata',
-      ok_ret='any',
-    )
-    result = api.step.active_result
-    result.presentation.properties['coverage_gs_bucket'] = _COVERAGE_BUCKET
-    result.presentation.properties['coverage_metadata_gs_paths'] = [gs_path]
-    result.presentation.properties['mimic_builder_names'] = [builder]
 
 
 def GenTests(api: TEST_DEPS):

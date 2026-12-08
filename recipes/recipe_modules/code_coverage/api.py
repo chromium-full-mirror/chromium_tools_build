@@ -187,7 +187,10 @@ class CodeCoverageApi(recipe_api.RecipeApi):
 
   @source_dir.setter
   def source_dir(self, value):
-    assert self._source_dir is None, 'source_dir cannot be set multiple times'
+    assert self._source_dir in (
+      None,
+      value,
+    ), 'source_dir cannot be set multiple times'
     self._source_dir = value
 
   @property
@@ -248,6 +251,7 @@ class CodeCoverageApi(recipe_api.RecipeApi):
         args + maybe_auth_args + self._all_eligible_files(),
         timeout=timeout_in_minutes * 60,
         stdout=self.m.json.output(),
+        step_test_data=lambda: self.m.json.test_api.output_stream({}),
       )
       self._bot_to_gerrit_mapping_file = local_to_gerrit_diff_mapping_file
     return self._bot_to_gerrit_mapping_file
@@ -542,6 +546,18 @@ class CodeCoverageApi(recipe_api.RecipeApi):
 
     return sorted(binaries, key=str)
 
+  @staticmethod
+  def _filter_source_files(
+    file_paths, extensions, exclude_pattern=None
+  ) -> list[str]:
+    """Filters source files by extension and optional exclusion regex."""
+    return [
+      path
+      for path in file_paths
+      if any(path.endswith(ext) for ext in extensions)
+      and not (exclude_pattern and re.match(exclude_pattern, path))
+    ]
+
   def filter_and_set_eligible_files(self, candidate_files):
     """Filter candidate_files and assigns them to self._eligible_files_by_tool
 
@@ -550,42 +566,28 @@ class CodeCoverageApi(recipe_api.RecipeApi):
 
     Returns: None
     """
-
-    def _filter_source_file(file_paths, extensions):
-      """Filters source files with valid extensions.
-
-      Args:
-        file_paths: A list of string file paths relative to the checkout path.
-        extensions: A list of extensions to filter source files.
-
-      Returns:
-        A sub-list of the input with valid extensions.
-      """
-      source_files = []
-      for file_path in file_paths:
-        if any(file_path.endswith(extension) for extension in extensions):
-          source_files.append(file_path)
-
-      return source_files
-
     if self.use_clang_coverage:
-      self._eligible_files_by_tool[constants.tools.CLANG] = _filter_source_file(
-        candidate_files,
-        constants.TOOLS_TO_EXTENSIONS_MAP[constants.tools.CLANG],
+      self._eligible_files_by_tool[constants.tools.CLANG] = (
+        self._filter_source_files(
+          candidate_files,
+          constants.TOOLS_TO_EXTENSIONS_MAP[constants.tools.CLANG],
+        )
       )
     if self.use_java_coverage:
       candidate_files = [
         x for x in candidate_files if x not in PROBLEMATIC_JACOCO_PATHS
       ]
       self._eligible_files_by_tool[constants.tools.JACOCO] = (
-        _filter_source_file(
+        self._filter_source_files(
           candidate_files,
           constants.TOOLS_TO_EXTENSIONS_MAP[constants.tools.JACOCO],
         )
       )
     if self.use_javascript_coverage:
-      self._eligible_files_by_tool[constants.tools.V8] = _filter_source_file(
-        candidate_files, constants.TOOLS_TO_EXTENSIONS_MAP[constants.tools.V8]
+      self._eligible_files_by_tool[constants.tools.V8] = (
+        self._filter_source_files(
+          candidate_files, constants.TOOLS_TO_EXTENSIONS_MAP[constants.tools.V8]
+        )
       )
 
   def _validate_test_types(self):
@@ -719,14 +721,8 @@ class CodeCoverageApi(recipe_api.RecipeApi):
         )
       return
 
-    if self._is_per_cl_coverage:
-      unsupported_projects = self._get_unsupported_projects()
-      if unsupported_projects:
-        self.m.step.empty(
-          'skip processing coverage data, project(s) %s is(are) unsupported'
-          % unsupported_projects
-        )
-        return
+    if self._is_per_cl_coverage and self._skip_if_unsupported_projects():
+      return
 
     merge_from_multiple_tools = (
       self.use_clang_coverage
@@ -799,6 +795,16 @@ class CodeCoverageApi(recipe_api.RecipeApi):
         result.append((change.host, change.project))
     return ', '.join('/'.join(p) for p in result)
 
+  def _skip_if_unsupported_projects(self) -> bool:
+    """Emits a skip step and returns True if any CL project is unsupported."""
+    if unsupported_projects := self._get_unsupported_projects():
+      self.m.step.empty(
+        f'skip processing coverage data, project(s) {unsupported_projects} '
+        'is(are) unsupported'
+      )
+      return True
+    return False
+
   def _persist_coverage_artifacts(self, source_dir, test_type, **kwargs):
     """Uploads coverage artifacts to GCS bucket.
 
@@ -815,7 +821,7 @@ class CodeCoverageApi(recipe_api.RecipeApi):
     gs_path = self._compose_gs_path_for_coverage_data(
       data_type='metadata', mimic_builder_name=mimic_builder_name
     )
-    self.m.gsutil.upload(
+    upload_result = self.m.gsutil.upload(
       source=source_dir,
       bucket=self._gs_bucket,
       dest=gs_path,
@@ -825,8 +831,18 @@ class CodeCoverageApi(recipe_api.RecipeApi):
       multithreaded=True,
       **kwargs,
     )
+    if upload_result.retcode != 0:
+      upload_result.presentation.step_text = (
+        'Failed to upload coverage metadata '
+        f'(exit code {upload_result.retcode})'
+      )
+      upload_result.presentation.properties['process_coverage_data_failure'] = (
+        True
+      )
+      return False
     self._coverage_metadata_gs_paths.append(gs_path)
     self._mimic_builder_names.append(mimic_builder_name)
+    return True
 
   # TODO(crbug.com/1484092): Get ride of |upload_metadata| and potentially make
   # this method internal as it doesn't upload metadata by default.
@@ -1141,6 +1157,130 @@ class CodeCoverageApi(recipe_api.RecipeApi):
         if not self._is_per_cl_coverage:
           # Do not raise coverage steps exception for per-cl coverage.
           raise
+
+  def _get_staged_candidate_files(self) -> list[str]:
+    """Returns sorted checkout-relative paths of staged files in source_dir."""
+    with self.m.context(cwd=self.source_dir):
+      diff_step = self.m.git(
+        '-c',
+        'core.quotePath=false',
+        'diff',
+        '--cached',
+        '--name-only',
+        name='get affected files for coverage',
+        stdout=self.m.raw_io.output_text(),
+        raise_on_failure=False,
+        step_test_data=lambda: self.m.raw_io.test_api.stream_output_text(
+          'dir/file.py\n'
+        ),
+      )
+    lines = (
+      diff_step.stdout.splitlines()
+      if diff_step.retcode == 0 and diff_step.stdout
+      else []
+    )
+    return sorted(stripped for line in lines if (stripped := line.strip()))
+
+  def _prepare_lcov_eligible_files(self, extensions) -> list[str]:
+    """Collects and filters staged files eligible for per-CL LCOV coverage."""
+    candidate_files = self._get_staged_candidate_files()
+    if len(candidate_files) > MAX_CANDIDATE_FILES:
+      self.m.step.empty(
+        f'skip processing coverage data because >{MAX_CANDIDATE_FILES} files '
+        'are modified'
+      )
+      return []
+    eligible_files = self._filter_source_files(
+      candidate_files,
+      extensions,
+      exclude_pattern=constants.EXCLUDED_FILE_REGEX,
+    )
+    self._eligible_files_by_tool[constants.tools.LCOV] = eligible_files
+    return (
+      eligible_files
+      if self._has_eligible_files_for_tool(constants.tools.LCOV)
+      else []
+    )
+
+  def _generate_lcov_metadata(self, lcov_file, eligible_files, test_type):
+    """Generates per-CL LCOV metadata, returning output_dir or None."""
+    try:
+      diff_mapping_path = self.bot_to_gerrit_mapping_file
+      output_dir = self._ensure_metadata_dir(test_type, constants.tools.LCOV)
+      gen_step = self.m.step(
+        'Generate coverage metadata',
+        [
+          'vpython3',
+          self.resource('generate_coverage_metadata_for_javascript.py'),
+          '--src-path',
+          self.source_dir,
+          '--output-dir',
+          output_dir,
+          '--lcov-file',
+          lcov_file,
+          '--diff-mapping-path',
+          diff_mapping_path,
+          '--json-output',
+          self.m.json.output(),
+          '--source-files',
+          *eligible_files,
+        ],
+        infra_step=True,
+        step_test_data=lambda: self.m.json.test_api.output({'generated': True}),
+      )
+    except self.m.step.StepFailure:
+      self.m.step.active_result.presentation.properties[
+        'process_coverage_data_failure'
+      ] = True
+      return None
+    if not gen_step.json.output or not gen_step.json.output.get('generated'):
+      return None
+    return output_dir
+
+  def process_lcov_coverage_data(
+    self,
+    source_dir,
+    lcov_file,
+    extensions=tuple(constants.TOOLS_TO_EXTENSIONS_MAP[constants.tools.LCOV]),
+    test_type=constants.test_types.OVERALL,
+  ):
+    """Processes per-CL LCOV coverage data and uploads metadata to GCS.
+
+    Computes the Gerrit line-number diff mapping for modified files, generates
+    compressed coverage metadata from an LCOV report, and uploads it without
+    failing the build on coverage or GCS errors.
+
+    Args:
+      source_dir (Path): Root directory of the source checkout.
+      lcov_file (Path): Path to the LCOV report file.
+      extensions (Sequence[str]): File extensions eligible for per-CL coverage.
+        Defaults to Python files (`.py`).
+      test_type (str): Test type to process (e.g. 'overall', 'unit').
+    """
+    if (
+      not self.m.buildbucket.build.input.gerrit_changes
+      or self._skip_if_unsupported_projects()
+    ):
+      return
+
+    self.source_dir = source_dir
+    self.set_is_per_cl_coverage(True)
+
+    with self.m.step.nest('Process coverage data'):
+      if not (eligible_files := self._prepare_lcov_eligible_files(extensions)):
+        return
+      if not (
+        output_dir := self._generate_lcov_metadata(
+          lcov_file, eligible_files, test_type
+        )
+      ):
+        return
+      if self._persist_coverage_artifacts(
+        source_dir=output_dir,
+        test_type=test_type,
+        raise_on_failure=False,
+      ):
+        self._set_builder_output_properties_for_uploads()
 
   def _merge_metadata_from_multiple_tools(self, test_type):
     """Merges metadata from multiple tools processings."""

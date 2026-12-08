@@ -117,13 +117,15 @@ def _to_compressed_file_record(lcov_lines, sources=None, diff_mapping=None):
       # SF:<path to source file name>
       assert not path, "Unexpected new SF line %s" % line
       assert not exec_count, "Unexpected exec_count for SF line %s" % line
-      path = line.lstrip(SF_MARKER).strip()
+      path = line.removeprefix(SF_MARKER).strip()
     elif line.startswith(DA_MARKER):
       # DA:<line number>,<execution count>[,<checksum>]
       assert path, "Unexpected new DA line %s" % line
       parts = line.split(",")
-      line_number = int(parts[0].lstrip(DA_MARKER))
+      line_number = int(parts[0].removeprefix(DA_MARKER))
       execution_count = int(parts[1])
+      if line_number == 0:
+        continue
       assert line_number > 0, "Invalid line number in DA line %s" % line
       assert line_number not in exec_count, (
         "Unexpected line number in DA line %s" % line
@@ -162,9 +164,15 @@ def _get_raw_coverage_data(coverage_file):
 
 
 def generate_json_coverage_metadata(
-  coverage_dir, src_path, component_mapping, sources=None, diff_mapping=None
+  coverage_dir,
+  src_path,
+  component_mapping,
+  sources=None,
+  diff_mapping=None,
+  lcov_file=None,
+  allow_empty=False,
 ):
-  """Generate a JSON output representing JavaScript code coverage.
+  """Generate a JSON output representing LCOV / JavaScript code coverage.
 
   JSON format conforms to the proto:
   //infra/appengine/findit/model/proto/code_coverage.proto
@@ -173,20 +181,40 @@ def generate_json_coverage_metadata(
     coverage_dir: Absolute path that contains merged v8 coverage reports.
     src_path: The absolute path to the source files checkout.
     component_mapping: Mapping of monorail component to directory.
+    sources: Optional list of checkout-relative file paths to include.
+    diff_mapping: Optional per-CL bot-to-Gerrit line mapping dict.
+    lcov_file: Optional explicit path to an LCOV report file.
+    allow_empty: When True, return None instead of raising if the LCOV report
+      is missing or contains no instrumented lines for modified files.
 
   Returns:
-    JSON format coverage metadata.
+    JSON format coverage metadata dict, or None when allow_empty is True and
+    there are no instrumented lines for the modified files (or the LCOV report
+    is missing).
   """
+  coverage_file = lcov_file or os.path.join(coverage_dir, COVERAGE_FILE_NAME)
+  if allow_empty and not os.path.isfile(coverage_file):
+    logging.info(
+      'Coverage file %s does not exist; skipping per-CL metadata generation.',
+      coverage_file,
+    )
+    return None
+
   data = {}
-  coverage_file = '%s/%s' % (coverage_dir, COVERAGE_FILE_NAME)
   raw_data = _get_raw_coverage_data(coverage_file)
   data['files'] = _to_compressed_file_record(raw_data, sources, diff_mapping)
   if not data['files']:
+    if allow_empty:
+      logging.info(
+        'No coverage data associated with modified source files; skipping.'
+      )
+      return None
     raise Exception('No coverage data associated with source files found.')
-  # Add git revision and timestamp per source file.
-  repository_util.AddGitRevisionsToCoverageFilesMetadata(
-    data['files'], src_path, 'DEPS'
-  )
+  # Add git revision and timestamp per source file for full-repo coverage.
+  if diff_mapping is None:
+    repository_util.AddGitRevisionsToCoverageFilesMetadata(
+      data['files'], src_path, 'DEPS'
+    )
   logging.info('Adding directories and components coverage data ...')
   per_directory_coverage_data, per_component_coverage_data = (
     aggregation_util.get_aggregated_coverage_data_from_files(
@@ -229,12 +257,22 @@ def _parse_args(args):
     type=str,
     help='absolute path to the directory to write the metadata, must exist',
   )
-  parser.add_argument(
+  coverage_group = parser.add_mutually_exclusive_group(required=True)
+  coverage_group.add_argument(
     '--coverage-dir',
-    required=True,
     type=str,
     help='absolute path to the directory that contains merged JavaScript '
     'coverage data',
+  )
+  coverage_group.add_argument(
+    '--lcov-file',
+    type=str,
+    help='absolute path to an LCOV coverage report file',
+  )
+  parser.add_argument(
+    '--json-output',
+    type=str,
+    help='optional path to write generation status JSON',
   )
   parser.add_argument(
     '--dir-metadata-path',
@@ -264,8 +302,8 @@ def _parse_args(args):
   return params
 
 
-def main():
-  params = _parse_args(sys.argv[1:])
+def main(argv=None):
+  params = _parse_args(sys.argv[1:] if argv is None else argv)
 
   component_mapping = None
   if params.dir_metadata_path:
@@ -292,14 +330,23 @@ def main():
     component_mapping,
     params.source_files,
     diff_mapping,
+    lcov_file=params.lcov_file,
+    allow_empty=diff_mapping is not None and bool(params.json_output),
   )
 
-  logging.info(
-    'Writing fulfilled JavaScript coverage metadata to %s', params.output_dir
-  )
-  with open(os.path.join(params.output_dir, 'all.json.gz'), 'wb') as f:
-    serialized_metadata = json.dumps(data, separators=(',', ':'))
-    f.write(zlib.compress(serialized_metadata.encode()))
+  generated = data is not None
+  if generated:
+    logging.info(
+      'Writing fulfilled JavaScript coverage metadata to %s', params.output_dir
+    )
+    with open(os.path.join(params.output_dir, 'all.json.gz'), 'wb') as f:
+      serialized_metadata = json.dumps(data, separators=(',', ':'))
+      f.write(zlib.compress(serialized_metadata.encode()))
+
+  if params.json_output:
+    with open(params.json_output, 'w') as f:
+      json.dump({'generated': generated}, f)
+  return 0
 
 
 if __name__ == '__main__':

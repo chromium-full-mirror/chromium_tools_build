@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 import mock
@@ -209,6 +211,118 @@ class GenerateCoverageMetadataForJavaScriptTest(unittest.TestCase):
       'lines': [{'first': 1, 'last': 1, 'count': 2}],
     }
     self.assertEqual([expected_record], records)
+
+  def test_to_compressed_file_record_preserves_sf_prefix_and_skips_line_zero(
+    self,
+  ):
+    lcov_data = [
+      'TN:',
+      'SF:Setup.py',
+      'DA:0,1',
+      'DA:1,3',
+      'end_of_record',
+    ]
+
+    records = generator._to_compressed_file_record(lcov_data)
+
+    expected_record = {
+      'path': '//Setup.py',
+      'summaries': [{'covered': 1, 'name': 'line', 'total': 1}],
+      'lines': [{'first': 1, 'last': 1, 'count': 3}],
+    }
+    self.assertEqual([expected_record], records)
+
+  def _run_per_cl_main(self, tmpdir, lcov_path, source_file, diff_mapping=None):
+    diff_mapping_path = os.path.join(tmpdir, 'diff_mapping.json')
+    with open(diff_mapping_path, 'w') as f:
+      json.dump(diff_mapping or {}, f)
+    output_dir = os.path.join(tmpdir, 'out')
+    os.makedirs(output_dir, exist_ok=True)
+    json_out = os.path.join(tmpdir, 'status.json')
+    rc = generator.main(
+      [
+        '--src-path',
+        tmpdir,
+        '--output-dir',
+        output_dir,
+        '--lcov-file',
+        lcov_path,
+        '--diff-mapping-path',
+        diff_mapping_path,
+        '--json-output',
+        json_out,
+        '--source-files',
+        source_file,
+      ]
+    )
+    with open(json_out) as f:
+      return rc, output_dir, json.load(f)
+
+  @mock.patch.object(repository_util, 'AddGitRevisionsToCoverageFilesMetadata')
+  def test_per_cl_lcov_file_skips_git_revisions_and_writes_json_output(
+    self, mock_add_git_revisions
+  ):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      lcov_path = os.path.join(tmpdir, 'custom_report.lcov')
+      with open(lcov_path, 'w') as f:
+        f.write('TN:\nSF:crossbench/cli.py\nDA:0,1\nDA:5,2\nend_of_record\n')
+      rc, output_dir, status = self._run_per_cl_main(
+        tmpdir,
+        lcov_path,
+        'crossbench/cli.py',
+        diff_mapping={'crossbench/cli.py': {'5': [12, 'run()']}},
+      )
+      self.assertEqual(rc, 0)
+      mock_add_git_revisions.assert_not_called()
+      self.assertTrue(os.path.isfile(os.path.join(output_dir, 'all.json.gz')))
+      self.assertEqual({'generated': True}, status)
+
+  def test_per_cl_missing_or_empty_lcov_exits_cleanly(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      # Missing LCOV file in per-CL mode exits 0 with generated=False.
+      rc, output_dir, status = self._run_per_cl_main(
+        tmpdir, os.path.join(tmpdir, 'missing.lcov'), 'crossbench/deleted.py'
+      )
+      self.assertEqual(rc, 0)
+      self.assertFalse(os.path.exists(os.path.join(output_dir, 'all.json.gz')))
+      self.assertEqual({'generated': False}, status)
+
+      # Present LCOV file without coverage for modified files also exits 0.
+      lcov_path = os.path.join(tmpdir, 'present.lcov')
+      with open(lcov_path, 'w') as f:
+        f.write('TN:\nSF:crossbench/other.py\nDA:1,1\nend_of_record\n')
+      rc, _, status = self._run_per_cl_main(
+        tmpdir, lcov_path, 'crossbench/deleted.py'
+      )
+      self.assertEqual(rc, 0)
+      self.assertEqual({'generated': False}, status)
+
+  def test_per_cl_empty_lcov_without_json_output_raises(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      lcov_path = os.path.join(tmpdir, 'lcov.info')
+      with open(lcov_path, 'w') as f:
+        f.write('TN:\nSF:crossbench/other.py\nDA:1,1\nend_of_record\n')
+      diff_mapping_path = os.path.join(tmpdir, 'diff_mapping.json')
+      with open(diff_mapping_path, 'w') as f:
+        json.dump({}, f)
+      output_dir = os.path.join(tmpdir, 'out')
+      os.makedirs(output_dir)
+
+      with self.assertRaisesRegex(Exception, 'No coverage data'):
+        generator.main(
+          [
+            '--src-path',
+            tmpdir,
+            '--output-dir',
+            output_dir,
+            '--coverage-dir',
+            tmpdir,
+            '--diff-mapping-path',
+            diff_mapping_path,
+            '--source-files',
+            'crossbench/deleted.py',
+          ]
+        )
 
 
 if __name__ == '__main__':

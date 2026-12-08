@@ -54,6 +54,7 @@ QUICK_RUN_OVERALL_PROFDATA = 'quick_run_merged.profdata'
 class tools:
   CLANG = 'clang'
   JACOCO = 'jacoco'
+  LCOV = 'lcov'
   V8 = 'v8'
 
 
@@ -75,6 +76,7 @@ TOOLS_TO_EXTENSIONS_MAP = {
     '.rs',
   ],
   tools.JACOCO: ['.java'],
+  tools.LCOV: ['.py'],
   tools.V8: ['.js', '.ts'],
 }
 
@@ -101,6 +103,7 @@ INCLUDED_THIRD_PARTY_SUBDIRS = [
 # This is a list of (host, project) pairs
 SUPPORTED_PATCH_PROJECTS = [
   ('chromium-review.googlesource.com', 'chromium/src'),
+  ('chromium-review.googlesource.com', 'crossbench'),
   ('chrome-internal-review.googlesource.com', 'clank/internal/apps'),
   ('webrtc-review.googlesource.com', 'src'),
 ]
