@@ -43,6 +43,7 @@ CONFIG = {
   "excludes": [
     "extensions/cxx_debugging/third_party/lldb-eval/src",
     "extensions/cxx_debugging/third_party/llvm/src",
+    "for_agents/node_modules",
     "node_modules",
     "scripts/ai_assistance/suite/outputs",
     "test/ai_evals/eval_data",
