@@ -112,12 +112,9 @@ def GenTests(api: TEST_DEPS):
     api.properties(
       **{
         '$build/ssci': {
-          "bq_artifact_table": "project.dataset.table",
-          "bq_library_table": "project.dataset.table",
           "depbot_version": "latest",
           "targets": ["//example:example"],
           "partybot_version": "AABBCC",
-          "bq_thirdparty_table": "project.dataset.table",
           "ssci_version": "latest",
           "ssci_sbom_version": "latest",
         }

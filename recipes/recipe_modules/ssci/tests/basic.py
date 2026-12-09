@@ -117,12 +117,9 @@ def GenTests(api: TEST_DEPS):
     api.properties(
       **{
         '$build/ssci': {
-          "bq_artifact_table": "project.dataset.table",
-          "bq_library_table": "project.dataset.table",
           "depbot_version": "latest",
           "targets": ["//example:example"],
           "partybot_version": "AABBCC",
-          "bq_thirdparty_table": "project.dataset.table",
           "ssci_version": "latest",
         }
       }
@@ -169,59 +166,9 @@ def GenTests(api: TEST_DEPS):
     api.properties(
       **{
         '$build/ssci': {
-          "bq_artifact_table": "project.dataset.table",
-          "bq_library_table": "project.dataset.table",
-          "bq_thirdparty_table": "project.dataset.table",
-          "enable_upload_collected_data": True,
           "minimal_spdx": True,
         }
       }
-    ),
-    api.post_process(post_process.DropExpectation),
-  )
-
-  yield api.test(
-    'bq-upload-fail',
-    api.buildbucket.ci_build(
-      project='myproject', bucket='mybucket', builder='mybuilder'
-    ),
-    api.step_data(
-      'SSCI collection.upload third party dependencies to BigQuery', retcode=1
-    ),
-    api.properties(
-      **{
-        '$build/ssci': {
-          "bq_artifact_table": "project.dataset.table",
-          "bq_library_table": "project.dataset.table",
-          "bq_thirdparty_table": "project.dataset.table",
-          "enable_upload_collected_data": True,
-          "minimal_spdx": True,
-        }
-      }
-    ),
-    api.post_process(post_process.MustRun, "SSCI collection.SBOM's generated"),
-    api.post_process(post_process.DropExpectation),
-  )
-
-  yield api.test(
-    'collected_data_upload_disabled',
-    api.buildbucket.ci_build(
-      project='myproject', bucket='mybucket', builder='mybuilder'
-    ),
-    api.properties(
-      **{
-        '$build/ssci': {
-          "bq_artifact_table": "project.dataset.table",
-          "bq_library_table": "project.dataset.table",
-          "bq_thirdparty_table": "project.dataset.table",
-          "enable_upload_collected_data": False,
-          "minimal_spdx": True,
-        }
-      }
-    ),
-    api.post_process(
-      post_process.DoesNotRun,
-      "SSCI collection.upload third party dependencies to BigQuery",
     ),
     api.post_process(post_process.DropExpectation),
   )
@@ -250,12 +197,9 @@ def GenTests(api: TEST_DEPS):
     api.properties(
       **{
         '$build/ssci': {
-          "bq_artifact_table": "project.dataset.table",
-          "bq_library_table": "project.dataset.table",
           "depbot_version": "latest",
           "targets": ["//example:example"],
           "partybot_version": "AABBCC",
-          "bq_thirdparty_table": "project.dataset.table",
           "ssci_version": "latest",
           "include_licenses": True,
         }

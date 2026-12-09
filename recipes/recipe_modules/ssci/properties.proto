@@ -12,15 +12,9 @@ import "google/protobuf/timestamp.proto";
 
 // Next ID: 15.
 message InputProperties {
-  reserved 8, 9, 13;
-
-  // bq_artifact_table is the BQ table where artifact rows will be written
-  // to it has the form project.dataset.table.
-  string bq_artifact_table = 1;
-
-  // bq_library_table is the BQ table where library rows will be written
-  // to it has the form project.dataset.table.
-  string bq_library_table = 2;
+  reserved 1, 2, 7, 8, 9, 10, 11, 13;
+  reserved "bq_artifact_table", "bq_library_table", "bq_thirdparty_table",
+      "ssci_uploader_version", "enable_upload_collected_data";
 
   // depbot_version is the version of the depbot binary to use.
   string depbot_version = 3;
@@ -30,15 +24,6 @@ message InputProperties {
 
   // version of the partybot CIPD module to use
   string partybot_version = 6;
-
-  // bq table for third party dependencies collected during the run
-  string bq_thirdparty_table = 7;
-
-  // version of the SSCI uploader CIPD binary to use.
-  string ssci_uploader_version = 10;
-
-  // enable the uploading of data collected from the various SSCI binaries.
-  bool enable_upload_collected_data = 11;
 
   // Version of the SSCI SBOM Generator to use.
   string ssci_sbom_version = 12;

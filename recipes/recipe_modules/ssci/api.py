@@ -35,28 +35,13 @@ class SsciAPI(recipe_api.RecipeApi):
   def __init__(self, props, **kwargs):
     super().__init__(**kwargs)
 
-    self.bq_art_table = (
-      props.bq_artifact_table
-      or "projects/ssci-dev/datasets/depbot/tables/artifacts"
-    )
-    self.bq_lib_table = (
-      props.bq_library_table
-      or "projects/ssci-dev/datasets/depbot/tables/libraries"
-    )
     self.targets = props.targets
-    self.bq_thirdparty_table = (
-      props.bq_thirdparty_table or "ssci-dev.depbot.third_party"
-    )
     self.generated_sbom_artifacts = {}
     self.execution_id = ""
     self.build_platform = None
-    self.enable_upload_collected_data = props.enable_upload_collected_data
     self.include_licenses = props.include_licenses
 
     # Used to store CIPD package information for each of the tools used
-    self.bqupload = CIPDPkg(
-      ensure_version="latest", pkg_path="infra/tools/bqupload/${platform}"
-    )
     self.depbot = CIPDPkg(
       ensure_version=props.depbot_version or "prod",
       pkg_path="infra_internal/tools/security/depbot/${platform}",
@@ -69,17 +54,11 @@ class SsciAPI(recipe_api.RecipeApi):
       ensure_version=props.ssci_sbom_version or "prod",
       pkg_path="infra_internal/tools/security/ssci_sbom/${platform}",
     )
-    self.ssci_uploader = CIPDPkg(
-      ensure_version=props.ssci_uploader_version or "latest",
-      pkg_path="infra_internal/tools/security/ssci_uploader/${platform}",
-    )
 
     self.ssci_tools = [
       self.depbot,
-      self.bqupload,
       self.partybot,
       self.ssci_sbom,
-      self.ssci_uploader,
     ]
 
   @contextlib.contextmanager
@@ -121,70 +100,6 @@ class SsciAPI(recipe_api.RecipeApi):
     # This case is handled by the SSCI tool which will fetch the git hash instead.
     return self.m.buildbucket.gitiles_commit.id[:6]
 
-  def _upload_collected_data(
-    self,
-    data_name,
-    bq_args,
-    file_to_upload,
-    gcs_file_name,
-    sbom_folder,
-    sbom_bucket="chrome-sbom",
-    # TODO: b/326007424 - Deprecate and move all calls
-    # to the new more performant API.
-    use_bq_write_api=False,
-  ):
-    """
-    Uploads collected data to both BigQuery and GCS. The BigQuery upload can be flaky
-    so a failure in this step should not cause the SBOM generation to fail. The data
-    collected during SBOM generation from DepBot and PartyBot should always be
-    uploading to the 'chrome-sbom' bucket regardless of where the final SBOM gets
-    uploaded. This data is used for debugging and data analysis and should not pollute
-    any signed or unsigned buckets.
-
-    Args:
-      data_name: name of what's being uploaded
-      bq_args: list of args to provide to bqupload command
-      file_to_upload: Path to the file to upload
-      gcs_file_name: What to call the uploaded GCS file
-      sbom_folder: A folder prefix to use when uploading
-      sbom_bucket: Bucket that should be used for data upload
-      use_bq_write_api: Use the new BigQuery write API.
-    """
-
-    # The time taken to upload artifacts can vary dramatically
-    # and slow builds down, it's best for now to enable the flag
-    # as needed in the builder properties.
-    if not self.enable_upload_collected_data:
-      return
-
-    step_name = f"upload {data_name} to BigQuery"
-    # TODO(dlf): crbug/324078360 - poor streaming insert performance.
-    bq_step_timeout = 60
-    try:
-      bq_tool = [self.bqupload.tool_path, "-json-list=true"]
-      if use_bq_write_api:
-        bq_tool = [self.ssci_uploader.tool_path, "-json_array=true"]
-
-      self.m.step(
-        step_name,
-        bq_tool + bq_args + [file_to_upload],
-        infra_step=True,
-        timeout=bq_step_timeout,
-      )
-    except self.m.step.StepFailure:
-      pass
-
-    if sbom_bucket and sbom_folder:
-      cloud_file_path = pathlib.Path(
-        sbom_folder, self.execution_id, gcs_file_name
-      ).as_posix()
-      self.m.gsutil.upload(
-        file_to_upload,
-        sbom_bucket,
-        cloud_file_path,
-        name=f"upload {data_name} to GCS",
-      )
-
   def _handle_renaming(self, entry_point, to_rename):
     """
     Some artifacts are renamed during builds and we need to pass this
@@ -205,7 +120,7 @@ class SsciAPI(recipe_api.RecipeApi):
     return artifact_name
 
   def _make_filename_from_target(
-    self, artifact_name, artifact_postfix, file_extension="json"
+    self, artifact_name, artifact_postfix, file_extension
   ):
     """
     Creates a filename which makes sense for artifacts and files by combining
@@ -274,19 +189,6 @@ class SsciAPI(recipe_api.RecipeApi):
     entry_point = target.get("entry_point")
     entry_point_name = self._handle_renaming(entry_point, to_rename)
 
-    # These columns are added to collected depbot data before the data is
-    # uploaded to BigQuery
-    extra_depbot_columns = [
-      "-column",
-      f'builder="{self.m.buildbucket.builder_full_name}"',
-      "-column",
-      f'execution_id="{self.execution_id}"',
-      "-column",
-      f'entry_point="{entry_point}"',
-      "-column",
-      'target="{}"'.format(target.get("target")),
-    ]
-
     # If the original entry point name was modified by the renaming step,
     # show both for context so it's clear what happened and what artifacts
     # relate to what.
@@ -295,30 +197,6 @@ class SsciAPI(recipe_api.RecipeApi):
       display_name = f"{entry_point_name} ({entry_point})"
 
     with self.m.step.nest('target specific steps for %s' % display_name):
-      if sbom_bucket and sbom_folder:
-        for data_name, bq_table, proto_name, data_file in [
-          (
-            "artifacts",
-            self.bq_art_table,
-            "ArtifactBigQueryRow",
-            artifact_file,
-          ),
-          ("libraries", self.bq_lib_table, "LibraryBigQueryRow", library_file),
-        ]:
-          # Renames the files so they align with their generated SBOMs.
-          # eg. SystemWebViewStable.apk.libraries.json
-          filename = self._make_filename_from_target(
-            entry_point_name, f"{filename_postfix or ''}.{data_name}"
-          )
-          self._upload_collected_data(
-            data_name,
-            extra_depbot_columns + [bq_table, proto_name],
-            data_file,
-            filename,
-            sbom_folder,
-            use_bq_write_api=True,
-          )
-
       # Combines the recipe name with the DepBot target as the product name.
       final_artifact_name = self._make_filename_from_target(
         entry_point_name, filename_postfix, file_extension=""
@@ -519,21 +397,6 @@ class SsciAPI(recipe_api.RecipeApi):
               ],
               infra_step=True,
             )
-
-        filename = self._make_filename_from_target(
-          "ThirdPartyData", sbom_filename_postfix
-        )
-        self._upload_collected_data(
-          'third party dependencies',
-          [
-            "-column",
-            f'execution_id="{self.execution_id}"',
-            self.bq_thirdparty_table,
-          ],
-          third_party_out,
-          filename,
-          sbom_folder,
-        )
       else:
         skip_partybot = self.m.step.empty('using existing Partybot results')
         skip_partybot.presentation.step_text = (
