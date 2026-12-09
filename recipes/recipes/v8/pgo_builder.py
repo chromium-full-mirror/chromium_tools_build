@@ -7,7 +7,7 @@ from recipe_engine.recipe_api import Property
 from recipe_engine.post_process import (
   DropExpectation,
   LogContains,
-  LogDoesNotContain,  # noqa: F401
+  LogDoesNotContain,
 )
 
 from dataclasses import dataclass
@@ -59,13 +59,22 @@ def GenTests(api: TEST_DEPS):
     api.properties(compilators=[]),
     api.override_step_data(
       'init trackers for candidate versions.git ls-remote',
-      api.raw_io.stream_output_text('3456 refs/tags/12.2.1\n', stream='stdout'),
+      api.raw_io.stream_output_text(
+        '1234 refs/tags/14.9.1\n3456 refs/tags/15.2.1\n', stream='stdout'
+      ),
     ),
     api.post_process(
       LogContains,
       'init trackers for candidate versions.gsutil cat',
       'filtered tags',
-      ['12.2.1.0 3456'],
+      ['15.2.1.0 3456'],
+    ),
+    # Versions before the default cutoff 15.0 are ignored.
+    api.post_process(
+      LogDoesNotContain,
+      'init trackers for candidate versions.gsutil cat',
+      'filtered tags',
+      ['14.9.1.0 1234'],
     ),
     api.post_process(DropExpectation),
   )

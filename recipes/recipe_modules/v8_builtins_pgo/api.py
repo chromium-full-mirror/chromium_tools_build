@@ -23,7 +23,9 @@ class V8BuiltinsPgoApi(recipe_api.RecipeApi):
     swarming_service_account=None,
   ):
     max_parallel_versions = max_parallel_versions or 5
-    version_number_cutoff = version_number_cutoff or (11, 2)
+    # Versions before 15.0 are not profiled anymore. Their tags are being
+    # deleted (b/590785132), which must not trigger regenerating profiles.
+    version_number_cutoff = version_number_cutoff or (15, 0)
 
     builder = self.get_builder(
       max_parallel_versions,
