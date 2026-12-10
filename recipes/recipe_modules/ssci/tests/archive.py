@@ -166,7 +166,6 @@ def GenTests(api: TEST_DEPS):
           "depbot_version": "latest",
           "targets": ["//example:example", "//another:another"],
           "partybot_version": "AABBCC",
-          "ssci_version": "latest",
         }
       }
     ),

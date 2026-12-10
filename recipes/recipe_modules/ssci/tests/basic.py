@@ -120,7 +120,6 @@ def GenTests(api: TEST_DEPS):
           "depbot_version": "latest",
           "targets": ["//example:example"],
           "partybot_version": "AABBCC",
-          "ssci_version": "latest",
         }
       }
     ),
@@ -140,37 +139,6 @@ def GenTests(api: TEST_DEPS):
       'SSCI collection.target specific steps for Example.apk.run SSCI SBOM Generator for Example.apk SBOM',
       ['-add-licenses'],
     ),
-  )
-
-  yield api.test(
-    'minimal-sdpx',
-    api.buildbucket.ci_build(
-      project='myproject', bucket='mybucket', builder='mybuilder'
-    ),
-    api.override_step_data(
-      'SSCI collection.run depbot',
-      api.json.output(
-        name="summary",
-        data={
-          "targets": [
-            {
-              "entry_point": "//example:example",
-              "target": "//example:example",
-              "artifacts_file_path": "out/Release/artifacts.json",
-              "libraries_file_path": "out/Release/libs.json",
-            }
-          ],
-        },
-      ),
-    ),
-    api.properties(
-      **{
-        '$build/ssci': {
-          "minimal_spdx": True,
-        }
-      }
-    ),
-    api.post_process(post_process.DropExpectation),
   )
 
   yield api.test(
@@ -200,7 +168,6 @@ def GenTests(api: TEST_DEPS):
           "depbot_version": "latest",
           "targets": ["//example:example"],
           "partybot_version": "AABBCC",
-          "ssci_version": "latest",
           "include_licenses": True,
         }
       }

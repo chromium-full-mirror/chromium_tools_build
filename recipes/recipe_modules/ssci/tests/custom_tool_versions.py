@@ -46,9 +46,9 @@ def RunSteps(api: DEPS):
   custom_versions = {
     'infra_internal/tools/security/depbot/${platform}': '123',
     'infra_internal/tools/partybot': '456',
-    # The ssci tool has been deprecated, but specifying its version should not
+    # Specifying a version for a package the module does not use should not
     # break anything.
-    'infra_internal/tools/ssci': '789',
+    'infra_internal/tools/unknown': '789',
     'infra_internal/tools/security/ssci_sbom/${platform}': '1001',
   }
 
@@ -115,7 +115,6 @@ def GenTests(api: TEST_DEPS):
           "depbot_version": "latest",
           "targets": ["//example:example"],
           "partybot_version": "AABBCC",
-          "ssci_version": "latest",
           "ssci_sbom_version": "latest",
         }
       }
