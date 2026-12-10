@@ -14,7 +14,14 @@ message InputProperties {
   int64 cq_build_id = 1;
 }
 
+// failed_suites and invalid_suites are disjoint within a build and may both
+// be set on an INFRA_FAILURE build (empty fields are omitted). Multiple runner
+// builds can exist for the same CQ build (e.g. retries or re-runs), so
+// consumers should deduplicate by cq_build_id.
 message OutputProperties {
   // Suites whose RTS skipped tests failed (false acceptances).
   repeated string failed_suites = 1;
+
+  // Suites without valid test results (e.g. expired or timed-out shards).
+  repeated string invalid_suites = 2;
 }

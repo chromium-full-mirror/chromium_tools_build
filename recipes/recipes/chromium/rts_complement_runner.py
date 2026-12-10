@@ -12,7 +12,9 @@ Only the suites RTS skipped tests of in the CQ build run, selected from its
 RTS evaluation output properties, with the 'rts_complement' command lines,
 which run the skipped tests. Skipped tests that fail are false acceptances of
 RTS: they fail this build (FAILURE) and their suites are published in the
-failed_suites output property.
+failed_suites output property. Suites without valid test results (e.g. expired
+or timed-out shards) end the build in INFRA_FAILURE and are published in the
+invalid_suites output property alongside any failed_suites.
 """
 
 from __future__ import annotations
@@ -297,27 +299,32 @@ def RunSteps(api: DEPS, props: InputProperties) -> result_pb.RawResult:
 
   names = ', '.join(s.name for s in suites)
   summary += f'Ran the RTS skipped tests of {len(suites)} suites: {names}'
-  # rts_complement_trigger treats SUCCESS and FAILURE runners as covered, so a
-  # run where some suites have no results is an INFRA_FAILURE.
-  if invalid_suites:
-    summary += '\n\nSuites without valid results: ' + ', '.join(invalid_suites)
-    return result_pb.RawResult(
-      status=common_pb.INFRA_FAILURE, summary_markdown=summary
-    )
-  if failed_suites:
-    step = api.step.empty(
-      'record false acceptances', step_text=', '.join(failed_suites)
-    )
+  if invalid_suites or failed_suites:
+    details = []
+    if invalid_suites:
+      details.append(
+        f"Suites without valid results: {', '.join(invalid_suites)}"
+      )
+    if failed_suites:
+      details.append(
+        f"Suites with false acceptances: {', '.join(failed_suites)}"
+      )
+    step = api.step.empty('record suite results', step_text='\n'.join(details))
     step.presentation.properties.update(
       json_format.MessageToDict(
-        OutputProperties(failed_suites=failed_suites),
+        OutputProperties(
+          failed_suites=failed_suites,
+          invalid_suites=invalid_suites,
+        ),
         preserving_proto_field_name=True,
       )
     )
-    summary += '\n\nSuites with false acceptances: ' + ', '.join(failed_suites)
-    return result_pb.RawResult(
-      status=common_pb.FAILURE, summary_markdown=summary
-    )
+    for detail in details:
+      summary += f'\n\n{detail}'
+    # rts_complement_trigger treats SUCCESS and FAILURE runners as covered, so
+    # a run where some suites have no results is an INFRA_FAILURE.
+    status = common_pb.INFRA_FAILURE if invalid_suites else common_pb.FAILURE
+    return result_pb.RawResult(status=status, summary_markdown=summary)
   return result_pb.RawResult(status=common_pb.SUCCESS, summary_markdown=summary)
 
 
@@ -524,7 +531,7 @@ def GenTests(api: TEST_DEPS):
       'collect tasks (with patch).browser_tests results',
       ['-u'],
     ),
-    api.post_check(post_process.DoesNotRun, 'record false acceptances'),
+    api.post_check(post_process.DoesNotRun, 'record suite results'),
     api.post_check(
       post_process.SummaryMarkdown,
       'CQ build 1000 (win-rel), compilator build 2000\n\n'
@@ -549,9 +556,11 @@ def GenTests(api: TEST_DEPS):
       failures=['Test.One', 'Test.Two'],
       successes=['Test.Flaky'],
     ),
+    api.post_check(post_process.MustRun, 'record suite results'),
     api.post_check(
       post_process.PropertyEquals, 'failed_suites', ['browser_tests']
     ),
+    api.post_check(post_process.PropertiesDoNotContain, 'invalid_suites'),
     api.post_check(
       post_process.SummaryMarkdownRE,
       'Suites with false acceptances: browser_tests',
@@ -630,7 +639,7 @@ def GenTests(api: TEST_DEPS):
     api.post_check(
       post_process.DoesNotRun, 'browser_tests (retry shards with patch)'
     ),
-    api.post_check(post_process.DoesNotRun, 'record false acceptances'),
+    api.post_check(post_process.DoesNotRun, 'record suite results'),
     api.expect_status('SUCCESS'),
     api.post_process(post_process.DropExpectation),
   )
@@ -644,9 +653,56 @@ def GenTests(api: TEST_DEPS):
     api.chromium_tests.gen_swarming_and_rdb_results(
       'browser_tests', 'retry shards with patch', invalid=True
     ),
+    api.post_check(post_process.MustRun, 'record suite results'),
+    api.post_check(
+      post_process.PropertyEquals, 'invalid_suites', ['browser_tests']
+    ),
+    api.post_check(post_process.PropertiesDoNotContain, 'failed_suites'),
     api.post_check(
       post_process.SummaryMarkdownRE,
       'Suites without valid results: browser_tests',
+    ),
+    api.expect_status('INFRA_FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'invalid_and_failed_suites',
+    full_build(
+      {
+        'rts_evaluation_status': 'SUCCESS',
+        'rts_suite_safety_details': {
+          'browser_tests': actively_filtered(350),
+          'interactive_ui_tests': actively_filtered(15),
+        },
+      }
+    ),
+    api.chromium_tests.gen_swarming_and_rdb_results(
+      'browser_tests', 'with patch', invalid=True
+    ),
+    api.chromium_tests.gen_swarming_and_rdb_results(
+      'browser_tests', 'retry shards with patch', invalid=True
+    ),
+    api.chromium_tests.gen_swarming_and_rdb_results(
+      'interactive_ui_tests', 'with patch', failures=['Test.One']
+    ),
+    api.chromium_tests.gen_swarming_and_rdb_results(
+      'interactive_ui_tests', 'retry shards with patch', failures=['Test.One']
+    ),
+    api.post_check(post_process.MustRun, 'record suite results'),
+    api.post_check(
+      post_process.PropertyEquals, 'invalid_suites', ['browser_tests']
+    ),
+    api.post_check(
+      post_process.PropertyEquals, 'failed_suites', ['interactive_ui_tests']
+    ),
+    api.post_check(
+      post_process.SummaryMarkdownRE,
+      'Suites without valid results: browser_tests',
+    ),
+    api.post_check(
+      post_process.SummaryMarkdownRE,
+      'Suites with false acceptances: interactive_ui_tests',
     ),
     api.expect_status('INFRA_FAILURE'),
     api.post_process(post_process.DropExpectation),
@@ -709,7 +765,7 @@ def GenTests(api: TEST_DEPS):
       post_process.SummaryMarkdown,
       'CQ build 1000 (win-rel), compilator build 2000\n\nNo suites to run',
     ),
-    api.post_check(post_process.DoesNotRun, 'record false acceptances'),
+    api.post_check(post_process.DoesNotRun, 'record suite results'),
     api.post_process(post_process.DropExpectation),
   )
 
