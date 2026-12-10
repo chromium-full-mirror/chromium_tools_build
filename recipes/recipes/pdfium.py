@@ -497,18 +497,22 @@ def _request_all_pixel_tests(
 ):
   test_runner.request_pixel_tests(_DefaultOption)
 
-  # Omit tests on _xfa_skia_rust builders that are redundant with _xfa_skia.
-  skip_redundant = rust and skia and xfa
-  if not skip_redundant:
+  # Oneshot is only redundant on _xfa_skia_rust because _xfa_skia covers it on Skia.
+  # On _xfa_skia, oneshot must be kept to avoid a gap in Skia oneshot coverage.
+  if not (rust and skia and xfa):
     test_runner.request_pixel_tests(_OneshotOption)
 
-    # TODO(crbug.com/pdfium/994): Enable for Mac.
-    # TODO(crbug.com/pdfium/1955): Enable for Skia.
-    if (
-      test_runner.api.platform.is_linux or test_runner.api.platform.is_win
-    ) and not skia:
-      test_runner.request_pixel_tests(_ReverseByteOrderOption)
+  # TODO(crbug.com/pdfium/994): Enable for Mac.
+  # TODO(crbug.com/pdfium/1955): Enable for Skia.
+  if (
+    test_runner.api.platform.is_linux or test_runner.api.platform.is_win
+  ) and not skia:
+    test_runner.request_pixel_tests(_ReverseByteOrderOption)
 
+  # Disabling JavaScript and XFA is independent of the renderer and already
+  # covered by ordinary _xfa bots (and run_javascript_tests.py).
+  # Omitting them on _xfa_skia builders avoids redundant passes without gaps in coverage.
+  if not (skia and xfa):
     if v8:
       test_runner.request_pixel_tests(_JavascriptDisabledOption)
 
@@ -532,18 +536,22 @@ def _request_all_corpus_tests(
 ):
   test_runner.request_corpus_tests(_DefaultOption)
 
-  # Omit tests on _xfa_skia_rust builders that are redundant with _xfa_skia.
-  skip_redundant = rust and skia and xfa
-  if not skip_redundant:
+  # Oneshot is only redundant on _xfa_skia_rust because _xfa_skia covers it on Skia.
+  # On _xfa_skia, oneshot must be kept to avoid a gap in Skia oneshot coverage.
+  if not (rust and skia and xfa):
     test_runner.request_corpus_tests(_OneshotOption)
 
-    # TODO(crbug.com/pdfium/994): Enable for Mac.
-    # TODO(crbug.com/pdfium/1955): Enable for Skia.
-    if (
-      test_runner.api.platform.is_linux or test_runner.api.platform.is_win
-    ) and not skia:
-      test_runner.request_corpus_tests(_ReverseByteOrderOption)
+  # TODO(crbug.com/pdfium/994): Enable for Mac.
+  # TODO(crbug.com/pdfium/1955): Enable for Skia.
+  if (
+    test_runner.api.platform.is_linux or test_runner.api.platform.is_win
+  ) and not skia:
+    test_runner.request_corpus_tests(_ReverseByteOrderOption)
 
+  # Disabling JavaScript and XFA is independent of the renderer and already
+  # covered by ordinary _xfa bots (and run_javascript_tests.py).
+  # Omitting them on _xfa_skia builders avoids redundant passes without gaps in coverage.
+  if not (skia and xfa):
     if v8:
       test_runner.request_corpus_tests(_JavascriptDisabledOption)
 
