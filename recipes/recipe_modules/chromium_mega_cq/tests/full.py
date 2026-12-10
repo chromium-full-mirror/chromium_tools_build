@@ -301,3 +301,20 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(post_process.DropExpectation),
   )
+
+  def check_alerts_enabled_override(check, steps, step_name):
+    if not check(step_name in steps, f'step {step_name} was run'):
+      return  # pragma: no cover
+
+    req = api.json.loads(steps[step_name].logs['request'])
+    props = req['requests'][0]['scheduleBuild'].get('properties', {})
+    check(props.get('alerts_enabled') is False)
+
+  yield api.test(
+    'alerts-enabled-override',
+    api.chromium.try_build(),
+    api.post_check(
+      check_alerts_enabled_override, 'trigger bot1.trigger (attempt 1)'
+    ),
+    api.post_process(post_process.DropExpectation),
+  )

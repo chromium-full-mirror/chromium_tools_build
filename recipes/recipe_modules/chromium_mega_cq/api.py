@@ -131,6 +131,10 @@ class ChromiumMegaCqApi(recipe_api.RecipeApi):
           for t in self.m.buildbucket.build.tags:
             if t.key.startswith(('cq', 'cv')):
               tags[t.key] = t.value
+          # Exclude low-priority Mega CQ child builds from alerts_enabled
+          # Buildbucket custom metrics (e.g. alerts_enabled_max_age_scheduled).
+          props = dict(self.m.cv.props_for_child_build)
+          props['alerts_enabled'] = False
           buildbucket_schedule_kwargs = {}
           if gerrit_change:
             # The buildbucket module uses a special default val for
@@ -143,7 +147,7 @@ class ChromiumMegaCqApi(recipe_api.RecipeApi):
             priority=self.m.buildbucket.swarming_priority + 10,
             tags=self.m.buildbucket.tags(**tags),
             inherit_buildsets=False,
-            properties=self.m.cv.props_for_child_build,
+            properties=props,
             as_shadow_if_parent_is_led=True,
             # This ensures the triggered builds will get canceled if this
             # build ends
