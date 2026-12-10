@@ -657,7 +657,7 @@ def GenTests(api: TEST_DEPS):
         '-root',
         '[CACHE]/siso_weights',
         '-ensure-file',
-        'build/siso/experimental/weights date:2026-12-02',
+        'build/siso/experimental/weights date:2026-12-08',
       ],
     ),
     api.post_process(post_process.DropExpectation),
