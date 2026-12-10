@@ -420,6 +420,13 @@ def _runner_properties(cq_build: build_pb.Build) -> dict[str, Any]:
   return props
 
 
+def _has_invalid_suites(result: build_pb.Build) -> bool:
+  """Returns whether a runner failed because suites had no valid results."""
+  return bool(
+    json_format.MessageToDict(result.output.properties).get('invalid_suites')
+  )
+
+
 def _run_runner(
   api: DEPS,
   cq_build: build_pb.Build,
@@ -429,8 +436,9 @@ def _run_runner(
   """Triggers and collects one runner build, returns its ID if it completed.
 
   Retries an `INFRA_FAILURE` runner before `deadline`, unless it timed out
-  (`status_details.timeout`). Doesn't retry when a step fails (e.g. the collect
-  timed out), since the runner may still run.
+  (`status_details.timeout`) or reported invalid suites (whose shards were
+  already retried by the runner). Doesn't retry when a step fails (e.g. the
+  collect timed out), since the runner may still run.
   """
   for attempt in range(1, 2 + MAX_RETRIES):
     try:
@@ -474,7 +482,7 @@ def _run_runner(
         # execution_timeout to override collect_build's 1h default.
         timeout=api.buildbucket.build.execution_timeout.seconds or None,
         cost=ResourceCost.zero(),
-        fields={'id', 'status', 'status_details'},
+        fields={'id', 'output.properties', 'status', 'status_details'},
       )
     except api.step.StepFailure as e:
       if e.was_cancelled:
@@ -484,6 +492,9 @@ def _run_runner(
       result.status != common_pb.INFRA_FAILURE
       # Expired with no bots or timed out, a retry would just do it again.
       or result.status_details.HasField('timeout')
+      # The runner already retried invalid shards, so retrying the whole build
+      # wastes capacity.
+      or _has_invalid_suites(result)
       or api.time.time() >= deadline
     ):
       # FAILURE means the runner found false acceptances.
@@ -1479,7 +1490,7 @@ def GenTests(api: TEST_DEPS):
       post_process.LogContains,
       'trigger win-rel (4).collect (attempt 1).get',
       'request',
-      ['"fields": "id,status,statusDetails"'],
+      ['"fields": "id,output.properties,status,statusDetails"'],
     ),
     api.post_check(
       post_process.DoesNotRun, 'trigger win-rel (3).collect (attempt 2)'
@@ -1492,6 +1503,72 @@ def GenTests(api: TEST_DEPS):
       'CQ builds queued: 4 (last 24h)\n\n'
       'Runners launched: 1\n\n'
       'Failed runners for CQ builds: 3 (4, 3, 2)',
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # Runners that end in INFRA_FAILURE with non-empty `invalid_suites` are not
+  # retried, while empty or absent `invalid_suites` still retries to SUCCESS.
+  def runner_result(build_id, invalid_suites=None):
+    build = build_pb.Build(id=build_id, status=common_pb.INFRA_FAILURE)
+    if invalid_suites is not None:
+      build.output.properties.update({'invalid_suites': invalid_suites})
+    return build
+
+  yield api.test(
+    'invalid_suites_retry_gate',
+    trigger_build,
+    api.properties(InputProperties(builders=['win-rel'])),
+    search([cq_build(1), cq_build(2), cq_build(3)]),
+    read(cq_build(1), cq_build(2), cq_build(3)),
+    # (1) Non-empty invalid_suites -> no retry.
+    api.buildbucket.simulated_collect_output(
+      [runner_result(8922054662172514000, invalid_suites=['browser_tests'])],
+      step_name='trigger win-rel (3).collect (attempt 1)',
+    ),
+    # (2) Empty invalid_suites -> retried to SUCCESS.
+    api.buildbucket.simulated_collect_output(
+      [runner_result(8922054662172514001, invalid_suites=[])],
+      step_name='trigger win-rel (1).collect (attempt 1)',
+    ),
+    # (3) Property absent -> retried to SUCCESS.
+    api.buildbucket.simulated_collect_output(
+      [runner_result(8922054662172514003)],
+      step_name='trigger win-rel (2).collect (attempt 1)',
+    ),
+    api.post_check(
+      post_process.DoesNotRun, 'trigger win-rel (3).collect (attempt 2)'
+    ),
+    api.post_check(
+      post_process.MustRun, 'trigger win-rel (1).collect (attempt 2)'
+    ),
+    api.post_check(
+      post_process.MustRun, 'trigger win-rel (2).collect (attempt 2)'
+    ),
+    api.post_check(
+      post_process.PropertyEquals,
+      'launched_runners',
+      [
+        {
+          'cq_build_id': '1',
+          'cq_builder': 'win-rel',
+          'submitted': False,
+          'runner_build_id': '8922054662172514002',
+        },
+        {
+          'cq_build_id': '2',
+          'cq_builder': 'win-rel',
+          'submitted': False,
+          'runner_build_id': '8922054662172514004',
+        },
+      ],
+    ),
+    api.post_check(
+      post_process.SummaryMarkdown,
+      'CQ builds queued: 3 (last 24h)\n\n'
+      'Runners launched: 2\n\n'
+      'Failed runners for CQ builds: 1 (3)',
     ),
     api.expect_status('FAILURE'),
     api.post_process(post_process.DropExpectation),
