@@ -20,7 +20,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-import attr
 from google.protobuf import json_format
 
 from recipe_engine import post_process
@@ -184,9 +183,6 @@ def _run_complement_suites(
   api.chromium_swarming.default_priority = COMPLEMENT_PRIORITY
   api.chromium_swarming.default_expiration = COMPLEMENT_EXPIRATION_SECS
   api.chromium_swarming.add_default_tag(COMPLEMENT_TAG)
-  # Optional dimensions (e.g. x86-64-e4 CPUs on win-rel) are for CQ builders.
-  for suite in suites:
-    suite.spec = attr.evolve(suite.spec, optional_dimensions={})
   # Like test_patch(): the shard merge of coverage builders needs
   # llvm-profdata (crbug/1346781). The runner bootstraps the CQ builder's
   # $build/code_coverage, so the merge matches the instrumented binaries.
@@ -384,14 +380,19 @@ def GenTests(api: TEST_DEPS):
     'base_unittests',
   ]
 
+  # Like win-rel's browser_tests and interactive_ui_tests.
+  optional_dim_expiration_secs = 30
+  optional_dim_cpu = 'x86-64-e4'
+
   def targets_spec():
     def gtest(name, shards, enable_rts_filtering=True):
       return {
         'name': name,
         'swarming': {
           'dimensions': {'os': 'Linux', 'pool': 'luci.chromium.tests'},
-          # Like win-rel's browser_tests and interactive_ui_tests.
-          'optional_dimensions': {'30': {'cpu': 'x86-64-e4'}},
+          'optional_dimensions': {
+            str(optional_dim_expiration_secs): {'cpu': optional_dim_cpu}
+          },
           'shards': shards,
         },
         'enable_rts_filtering': enable_rts_filtering,
@@ -465,15 +466,20 @@ def GenTests(api: TEST_DEPS):
   def check_complement_request(check, request):
     check(request.priority == COMPLEMENT_PRIORITY)
     check(COMPLEMENT_TAG in request.tags)
-    # No optional (e4) slice.
-    check(len(request) == 1)
-    check(request[0].expiration_secs == COMPLEMENT_EXPIRATION_SECS)
-    check(request[0].dimensions['pool'] == 'luci.chromium.tests')
+    # Optional dimensions from the CQ target spec are preserved.
+    check(len(request) == 2)
+    check(request[0].expiration_secs == optional_dim_expiration_secs)
+    check(request[0].dimensions['cpu'] == optional_dim_cpu)
     check(
-      '--filter=gen/rts/browser_tests_inverted.filter' in request[0].command
+      request[1].expiration_secs
+      == COMPLEMENT_EXPIRATION_SECS - optional_dim_expiration_secs
+    )
+    check(request[1].dimensions['pool'] == 'luci.chromium.tests')
+    check(
+      '--filter=gen/rts/browser_tests_inverted.filter' in request[1].command
     )
     # Results are uploaded under rts-complement-runner's ResultDB variant.
-    check('builder:rts-complement-runner' in request[0].command)
+    check('builder:rts-complement-runner' in request[1].command)
 
   def full_build(cq_output=None):
     return (
