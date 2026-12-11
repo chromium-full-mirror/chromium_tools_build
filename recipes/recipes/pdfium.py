@@ -251,7 +251,7 @@ class _TestRequest:
   allow_failure: bool = False
 
 
-def _checkout_step(api: DEPS, target_os, rust, skia, v8):
+def _checkout_step(api: DEPS, target_os, skia, v8):
   solution_path = api.path.cache_dir / 'builder'
   api.file.ensure_directory('init cache if not exists', solution_path)
 
@@ -263,8 +263,6 @@ def _checkout_step(api: DEPS, target_os, rust, skia, v8):
     api.gclient.c.got_revision_mapping['pdfium'] = 'got_revision'
     if api.siso.enabled:
       api.siso.enable_download_remoteexec_cfg_hook()
-    if rust:
-      api.gclient.c.solutions[0].custom_vars['checkout_rust'] = 'True'
     if not skia:
       api.gclient.c.solutions[0].custom_vars['checkout_skia'] = 'False'
     if not v8:
@@ -1373,7 +1371,7 @@ def RunSteps(
   if agg is None:
     agg = not (skia and rust)
 
-  update_result = _checkout_step(api, target_os, rust, skia, v8)
+  update_result = _checkout_step(api, target_os, skia, v8)
   source_dir = update_result.source_root.path
   revision = update_result.properties['got_revision']
 
