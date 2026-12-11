@@ -481,6 +481,23 @@ def GenTests(api: TEST_DEPS):
           expected=False,
           status=test_result_pb2.FAIL,
           tags=[{'key': 'test_name', 'value': 'Different.Test.Name'}],
+          test_metadata={'name': 'Ignored.Metadata.Name'},
+        ),
+      ],
+    ),
+    'invid2': api.resultdb.Invocation(
+      proto=invocation_pb2.Invocation(
+        state=invocation_pb2.Invocation.FINALIZED
+      ),
+      test_results=[
+        test_result_pb2.TestResult(
+          test_id=(
+            r'://chrome/test\:base_unittests!gtest::Suite#Test/Inst.Param'
+          ),
+          expected=False,
+          status=test_result_pb2.FAIL,
+          tags=[{'key': 'test_name_omitted_for_brevity', 'value': 'true'}],
+          test_metadata={'name': 'Inst/Suite.Test/Param'},
         ),
       ],
     ),
@@ -505,6 +522,20 @@ def GenTests(api: TEST_DEPS):
         shards=2,
         failure=True,
       ),
+    ),
+    api.post_check(
+      post_process.LogContains,
+      'test_pre_run (retry shards with patch).'
+      '[trigger] base_unittests (retry shards with patch)',
+      'json.input',
+      ['Different.Test.Name', 'Inst/Suite.Test/Param'],
+    ),
+    api.post_check(
+      post_process.LogDoesNotContain,
+      'test_pre_run (retry shards with patch).'
+      '[trigger] base_unittests (retry shards with patch)',
+      'json.input',
+      ['Ignored.Metadata.Name', '!gtest::'],
     ),
     api.post_process(post_process.DropExpectation),
   )

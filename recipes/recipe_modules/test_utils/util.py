@@ -137,8 +137,10 @@ class RDBPerIndividualTestResults:
 
   # NOTE: If you add an attribute here, make sure to reflect the change in
   # update get_size_in_mem() below.
-  # Read from any result's test_name tag. If not exist, use the part of test_id
-  # after test_id_prefix.
+  # Read from any result's test_name tag. If not exist, fall back to
+  # test_metadata.name (e.g. when the test_name tag is omitted for exceeding
+  # ResultDB's 256-byte tag limit), and finally to the part of test_id after
+  # test_id_prefix.
   # e.g. Service/FeatureInfoTest.Basic/0
   test_name = attrib(str)
   # Full test ID.
@@ -175,6 +177,7 @@ class RDBPerIndividualTestResults:
     """
     duration_milliseconds = None
     test_name = None
+    test_metadata_name = None
     test_id = ''
     statuses = [tr.status for tr in test_results]
     expectednesses = [tr.expected for tr in test_results]
@@ -199,14 +202,17 @@ class RDBPerIndividualTestResults:
 
       test_metadata = getattr(tr, 'test_metadata', None)
       if test_metadata:
+        if getattr(test_metadata, 'name', None):
+          test_metadata_name = test_metadata.name
         location_meta = getattr(test_metadata, 'location', None)
         if location_meta:
           test_metadata_file_name = location_meta.file_name
 
     assert test_id.startswith(test_id_prefix)
-    # If not found in tags, use the part after test id prefix in test ID.
+    # If not found in tags, fall back to test_metadata.name, and finally to
+    # the part after test_id_prefix in test_id.
     if not test_name:
-      test_name = test_id[len(test_id_prefix) :]
+      test_name = test_metadata_name or test_id[len(test_id_prefix) :]
 
     return cls(
       test_name=test_name,
@@ -260,6 +266,7 @@ class RDBPerSuiteResults:
     'expected',
     'duration',
     'failureReason',
+    'testMetadata.name',
     'testMetadata.location',
   ]
 

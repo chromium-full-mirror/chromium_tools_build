@@ -2346,7 +2346,7 @@
       "0",
       "-u",
       "-tr-fields",
-      "testId,variant,variantHash,status,tags,expected,duration,failureReason,testMetadata.location",
+      "testId,variant,variantHash,status,tags,expected,duration,failureReason,testMetadata.name,testMetadata.location",
       "0"
     ],
     "cwd": "[CACHE]/builder",
@@ -3189,7 +3189,7 @@
       "0",
       "-u",
       "-tr-fields",
-      "testId,variant,variantHash,status,tags,expected,duration,failureReason,testMetadata.location",
+      "testId,variant,variantHash,status,tags,expected,duration,failureReason,testMetadata.name,testMetadata.location",
       "1"
     ],
     "cwd": "[CACHE]/builder",
@@ -5933,7 +5933,7 @@
       "0",
       "-u",
       "-tr-fields",
-      "testId,variant,variantHash,status,tags,expected,duration,failureReason,testMetadata.location",
+      "testId,variant,variantHash,status,tags,expected,duration,failureReason,testMetadata.name,testMetadata.location",
       "2"
     ],
     "cwd": "[CACHE]/builder",
