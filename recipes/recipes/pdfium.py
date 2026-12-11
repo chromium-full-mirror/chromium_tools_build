@@ -330,16 +330,19 @@ def _gn_gen_builds(
   gn_cmd = api.depot_tools.gn_py_path
 
   # Prepare the arguments to pass in.
+  # Note that `enable_rust`, `enable_rust_cxx`, and `pdf_enable_rust_png` are
+  # always enabled, and builds without Rust are no longer tested. The `rust`
+  # variable gates the remaining optional Rust features.
   args = [
-    'enable_rust=%s' % gn_bool[rust],
-    'enable_rust_cxx=%s' % gn_bool[rust],
+    'enable_rust=true',
+    'enable_rust_cxx=true',
     'is_component_build=%s' % gn_bool[component],
     'is_debug=%s' % gn_bool[not rel],
     'pdf_enable_brotli=%s' % gn_bool[brotli],
     'pdf_enable_fontations=%s' % gn_bool[rust],
     'pdf_enable_rust_bmp=%s' % gn_bool[rust],
     'pdf_enable_rust_jpeg=%s' % gn_bool[rust],
-    'pdf_enable_rust_png=%s' % gn_bool[rust],
+    'pdf_enable_rust_png=true',
     'pdf_enable_v8=%s' % gn_bool[v8],
     'pdf_enable_xfa=%s' % gn_bool[xfa],
     'pdf_is_standalone=true',
