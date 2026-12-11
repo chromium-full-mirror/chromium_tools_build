@@ -10,9 +10,11 @@ from dataclasses import dataclass
 from recipe_engine.recipe_api import RecipeScriptApi
 from recipe_engine.recipe_test_api import RecipeTestApi
 
+from PB.go.chromium.org.luci.buildbucket.proto import common as common_pb2
 from RECIPE_MODULES.build import chromium, chromium_tests, test_utils
 from RECIPE_MODULES.recipe_engine import (
   assertions,
+  buildbucket,
   json,
   luci_analysis,
   path,
@@ -26,6 +28,7 @@ from RECIPE_MODULES.recipe_engine import (
 @dataclass
 class DEPS(RecipeScriptApi):
   assertions: assertions.API
+  buildbucket: buildbucket.API
   chromium: chromium.API
   chromium_tests: chromium_tests.API
   json: json.API
@@ -84,6 +87,16 @@ def RunSteps(
   has_too_many_failures,
   all_valid,
 ):
+  api.buildbucket.set_output_gitiles_commit(
+    common_pb2.GitilesCommit(
+      host='chromium.googlesource.com',
+      project='chromium/src',
+      id='a' * 40,
+      ref='refs/heads/main',
+      position=api.properties.get('commit_position', 12345),
+    )
+  )
+
   test_specs = [
     steps.MockTestSpec.create(name='succeeded_test'),
     steps.MockTestSpec.create(
@@ -702,6 +715,48 @@ def GenTests(api: TEST_DEPS):
       post_process.StepTextContains,
       'Skipping querying LUCI Analysis for failure rates',
       ['101'],
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'missing gitiles commit position skips querying stability',
+    api.chromium.generic_build(
+      builder_group='fake-group',
+      builder='fake-builder',
+    ),
+    api.properties(
+      commit_position=0,
+      known_luci_analysis_flakes_expectations={
+        'failed_test': [],
+      },
+      **{
+        '$build/test_utils': {
+          'should_exonerate_flaky_failures': True,
+        },
+      },
+    ),
+    api.override_step_data(
+      'collect tasks (with patch).failed_test results',
+      stdout=api.raw_io.output_text(
+        api.test_utils.rdb_results(
+          'failed_test', failing_tests=['testA', 'testB']
+        )
+      ),
+    ),
+    api.post_process(
+      post_process.StepTextContains,
+      'Skipping querying LUCI Analysis for stability',
+      ['Missing gitiles commit or position info'],
+    ),
+    api.post_process(
+      post_process.DoesNotRun, 'query LUCI Analysis for stability'
+    ),
+    api.post_process(
+      post_process.PropertiesDoNotContain, 'luci_analysis_query_error'
+    ),
+    api.post_process(
+      post_process.MustRun, 'failed_test (retry shards with patch)'
     ),
     api.post_process(post_process.DropExpectation),
   )

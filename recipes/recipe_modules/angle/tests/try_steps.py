@@ -19,7 +19,7 @@ from recipe_engine.recipe_api import RecipeScriptApi
 from recipe_engine.recipe_test_api import RecipeTestApi
 
 from RECIPE_MODULES.build import angle, chromium, chromium_tests
-from RECIPE_MODULES.depot_tools import gclient, tryserver
+from RECIPE_MODULES.depot_tools import bot_update, gclient, tryserver
 from RECIPE_MODULES.recipe_engine import platform, properties, step
 
 
@@ -38,6 +38,7 @@ class DEPS(RecipeScriptApi):
 @dataclass
 class TEST_DEPS(RecipeTestApi):
   angle: angle.TEST_API
+  bot_update: bot_update.TEST_API
   chromium_tests: chromium_tests.TEST_API
   platform: platform.TEST_API
   properties: properties.TEST_API
@@ -236,5 +237,39 @@ def GenTests(api: TEST_DEPS):
       'GLES 1.0 trace tests',
       '--out-dir=[CACHE]/builder/angle/out_CaptureReplayTest',
     ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'try_linux_compile_and_test_flaky_shard_retry_without_commit_positions',
+    api.platform('linux', 64),
+    api.bot_update.commit_positions(False),
+    api.angle.try_build(builder='try-linux-compile-and-test'),
+    api.angle.builders(_TEST_BUILDERS),
+    api.angle.trybots(_TEST_TRYBOTS),
+    api.chromium_tests.read_targets_spec('angle', _TEST_SPECS),
+    api.chromium_tests.gen_swarming_and_rdb_results(
+      'angle_unittests',
+      'with patch',
+      custom_os='Ubuntu',
+      failures=['Test.Flaky'],
+    ),
+    api.post_process(
+      post_process.MustRun, 'set rdb sources.missing gitiles commit info'
+    ),
+    api.post_process(
+      post_process.MustRun, 'Skipping querying LUCI Analysis for stability'
+    ),
+    api.post_process(
+      post_process.DoesNotRun, 'query LUCI Analysis for stability'
+    ),
+    api.post_process(
+      post_process.PropertiesDoNotContain, 'luci_analysis_query_error'
+    ),
+    api.post_process(
+      post_process.StepSuccess,
+      'angle_unittests (retry shards with patch) on Ubuntu',
+    ),
+    api.post_process(post_process.StepSuccess, 'Success'),
     api.post_process(post_process.DropExpectation),
   )

@@ -684,6 +684,41 @@ class TestUtilsApi(recipe_api.RecipeApi):
       tests_to_check (List(Test)): List of failing test suites
 
     """
+    gitiles_commit = self.m.buildbucket.build.output.gitiles_commit
+    if not all(
+      [
+        gitiles_commit.host,
+        gitiles_commit.project,
+        gitiles_commit.id,
+        gitiles_commit.ref,
+        gitiles_commit.position,
+      ]
+    ):
+      self.m.step.empty(
+        'Skipping querying LUCI Analysis for stability',
+        step_text='Missing gitiles commit or position info',
+      )
+      return
+
+    sources = {
+      'gitilesCommit': {
+        'host': gitiles_commit.host,
+        'project': gitiles_commit.project,
+        'commitHash': gitiles_commit.id,
+        'ref': gitiles_commit.ref,
+        'position': gitiles_commit.position,
+      },
+      'changelists': [
+        {
+          'host': change.host,
+          'project': change.project,
+          'change': change.change,
+          'patchset': change.patchset,
+        }
+        for change in self.m.buildbucket.build.input.gerrit_changes
+      ],
+    }
+
     test_variants_to_query = []
     test_info_for_zip = []
     for suite in tests_to_check:
@@ -702,25 +737,6 @@ class TestUtilsApi(recipe_api.RecipeApi):
       )
       # The tests are saved as a set but we need consistent order for mock data
       for failing_test in sorted(rdb_results.unexpected_failing_tests):
-        gitiles_commit = self.m.buildbucket.build.output.gitiles_commit
-        sources = {
-          'gitilesCommit': {
-            'host': gitiles_commit.host,
-            'project': gitiles_commit.project,
-            'commitHash': gitiles_commit.id,
-            'ref': gitiles_commit.ref,
-            'position': gitiles_commit.position,
-          },
-          'changelists': [
-            {
-              'host': change.host,
-              'project': change.project,
-              'change': change.change,
-              'patchset': change.patchset,
-            }
-            for change in self.m.buildbucket.build.input.gerrit_changes
-          ],
-        }
         test_variants_to_query.append(
           {
             'testId': failing_test.test_id,
