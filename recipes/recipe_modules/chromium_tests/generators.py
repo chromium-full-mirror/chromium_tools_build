@@ -288,7 +288,7 @@ class Generator:
     if cl:
       if 'chrome-internal' in cl.host:
         patch_host = 'gerrit-internal'
-      elif 'chromium' in cl.host:
+      elif cl.host.startswith(('chromium', 'dawn')):
         patch_host = 'gerrit'
     if self._precommit_details:
       footer_values = [

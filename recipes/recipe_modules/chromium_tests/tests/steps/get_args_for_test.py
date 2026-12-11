@@ -372,6 +372,23 @@ def GenTests(api: TEST_DEPS):
   )
 
   yield api.test(
+    'patch_host dawn gerrit',
+    api.chromium.try_build(
+      builder_group='test_group',
+      builder='test_buildername',
+      git_repo='https://dawn.googlesource.com/dawn',
+    ),
+    api.properties(
+      single_spec={
+        'args': ['${patch_host}'],
+        'test': 'base_unittests',
+      },
+      expected_args=['gerrit'],
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
     'patch_host other gerrit',
     api.chromium.try_build(
       builder_group='test_group',
