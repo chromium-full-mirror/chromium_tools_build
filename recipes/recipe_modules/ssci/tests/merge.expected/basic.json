@@ -132,7 +132,11 @@
       "-document-path",
       "path1/path.spdx.json",
       "-document-path",
-      "path2/path.spdx.json"
+      "path2/path.spdx.json",
+      "-label",
+      "com.google.luci.bbid=8945511751514863184",
+      "-label",
+      "com.google.luci.builder=myproject/mybucket/mybuilder"
     ],
     "infra_step": true,
     "luci_context": {

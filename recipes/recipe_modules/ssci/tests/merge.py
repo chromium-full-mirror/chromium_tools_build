@@ -80,6 +80,10 @@ def GenTests(api: TEST_DEPS):
         'path1/path.spdx.json',
         '-document-path',
         'path2/path.spdx.json',
+        '-label',
+        'com.google.luci.bbid=8945511751514863184',
+        '-label',
+        'com.google.luci.builder=myproject/mybucket/mybuilder',
       ],
     ),
     api.override_step_data(

@@ -21,6 +21,10 @@ SBOM_EXTENSION = '.spdx.json'
 # Generic Archive name
 GENERIC_ARCHIVE = 'generic_archive'
 
+# SBOM label keys.
+_LABEL_LUCI_BBID = 'com.google.luci.bbid'
+_LABEL_LUCI_BUILDER = 'com.google.luci.builder'
+
 
 @dataclasses.dataclass
 class CIPDPkg:
@@ -172,6 +176,21 @@ class SsciAPI(recipe_api.RecipeApi):
     for i in range(0, len(targets), batch_size):
       yield targets[i : i + batch_size]
 
+  def _luci_label_args(self) -> list[str]:
+    """Returns CLI label flags for the current LUCI build and builder."""
+    args = []
+    build = self.m.buildbucket.build
+    if build.id:
+      args.extend(['-label', f'{_LABEL_LUCI_BBID}={build.id}'])
+    if build.builder.project and build.builder.bucket and build.builder.builder:
+      args.extend(
+        [
+          '-label',
+          f'{_LABEL_LUCI_BUILDER}={self.m.buildbucket.builder_full_name}',
+        ]
+      )
+    return args
+
   def _target_specific_steps(
     self,
     target,
@@ -237,6 +256,7 @@ class SsciAPI(recipe_api.RecipeApi):
       ]
       if self.include_licenses:
         command.append("-add-licenses")
+      command.extend(self._luci_label_args())
       self.m.step(
         f'run SSCI SBOM Generator for {display_name} SBOM',
         command,
@@ -515,7 +535,8 @@ class SsciAPI(recipe_api.RecipeApi):
         "-platform",
         platform,
       ]
-      + document_path_args,
+      + document_path_args
+      + self._luci_label_args(),
       infra_step=True,
       step_test_data=(
         lambda: self.m.json.test_api.output(
@@ -644,7 +665,8 @@ class SsciAPI(recipe_api.RecipeApi):
         platform,
         "-document-path",
         sbom_path,
-      ],
+      ]
+      + self._luci_label_args(),
       infra_step=True,
       step_test_data=(
         lambda: self.m.json.test_api.output(

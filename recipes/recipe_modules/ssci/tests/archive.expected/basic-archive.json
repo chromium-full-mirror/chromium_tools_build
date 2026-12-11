@@ -539,7 +539,11 @@
       "-artifacts-file",
       "out/Release/artifacts.json",
       "-libraries-file",
-      "out/Release/libs.json"
+      "out/Release/libs.json",
+      "-label",
+      "com.google.luci.bbid=8945511751514863184",
+      "-label",
+      "com.google.luci.builder=myproject/mybucket/mybuilder"
     ],
     "infra_step": true,
     "luci_context": {
@@ -651,7 +655,11 @@
       "-artifacts-file",
       "out/Release/artifacts.json",
       "-libraries-file",
-      "out/Release/libs.json"
+      "out/Release/libs.json",
+      "-label",
+      "com.google.luci.bbid=8945511751514863184",
+      "-label",
+      "com.google.luci.builder=myproject/mybucket/mybuilder"
     ],
     "infra_step": true,
     "luci_context": {
@@ -763,7 +771,11 @@
       "-artifacts-file",
       "out/Release/artifacts.json",
       "-libraries-file",
-      "out/Release/libs.json"
+      "out/Release/libs.json",
+      "-label",
+      "com.google.luci.bbid=8945511751514863184",
+      "-label",
+      "com.google.luci.builder=myproject/mybucket/mybuilder"
     ],
     "infra_step": true,
     "luci_context": {
@@ -875,7 +887,11 @@
       "-artifacts-file",
       "out/Release/artifacts.json",
       "-libraries-file",
-      "out/Release/libs.json"
+      "out/Release/libs.json",
+      "-label",
+      "com.google.luci.bbid=8945511751514863184",
+      "-label",
+      "com.google.luci.builder=myproject/mybucket/mybuilder"
     ],
     "infra_step": true,
     "luci_context": {

@@ -139,6 +139,17 @@ def GenTests(api: TEST_DEPS):
       'SSCI collection.target specific steps for Example.apk.run SSCI SBOM Generator for Example.apk SBOM',
       ['-add-licenses'],
     ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'SSCI collection.target specific steps for Example.apk.'
+      'run SSCI SBOM Generator for Example.apk SBOM',
+      [
+        '-label',
+        'com.google.luci.bbid=8945511751514863184',
+        '-label',
+        'com.google.luci.builder=myproject/mybucket/mybuilder',
+      ],
+    ),
   )
 
   yield api.test(

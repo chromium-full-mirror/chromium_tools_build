@@ -4,7 +4,11 @@
 
 from __future__ import annotations
 
-from recipe_engine.post_process import StepCommandContains
+from recipe_engine.post_process import (
+  DropExpectation,
+  StepCommandContains,
+  StepCommandDoesNotContain,
+)
 
 from PB.recipe_modules.build.ssci.properties import GeneratedSBOM  # noqa: F401
 
@@ -76,10 +80,24 @@ def GenTests(api: TEST_DEPS):
         'linux_intel64',
         '-document-path',
         'path1/path.spdx.json',
+        '-label',
+        'com.google.luci.bbid=8945511751514863184',
+        '-label',
+        'com.google.luci.builder=myproject/mybucket/mybuilder',
       ],
     ),
     api.override_step_data(
       'run SSCI SBOM Generator to modify the provided SBOM',
       api.json.output(name='[CLEANUP]/tmp_tmp_1/spdx-out.json', data={}),
     ),
+  )
+
+  yield api.test(
+    'no-buildbucket-metadata',
+    api.post_process(
+      StepCommandDoesNotContain,
+      'run SSCI SBOM Generator to modify the provided SBOM',
+      ['-label'],
+    ),
+    api.post_process(DropExpectation),
   )

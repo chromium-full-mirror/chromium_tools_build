@@ -521,7 +521,11 @@
       "out/Release/artifacts.json",
       "-libraries-file",
       "out/Release/libs.json",
-      "-add-licenses"
+      "-add-licenses",
+      "-label",
+      "com.google.luci.bbid=8945511751514863184",
+      "-label",
+      "com.google.luci.builder=myproject/mybucket/mybuilder"
     ],
     "infra_step": true,
     "luci_context": {
@@ -738,7 +742,11 @@
       "out/Release/artifacts.json",
       "-libraries-file",
       "out/Release/libs.json",
-      "-add-licenses"
+      "-add-licenses",
+      "-label",
+      "com.google.luci.bbid=8945511751514863184",
+      "-label",
+      "com.google.luci.builder=myproject/mybucket/mybuilder"
     ],
     "infra_step": true,
     "luci_context": {
