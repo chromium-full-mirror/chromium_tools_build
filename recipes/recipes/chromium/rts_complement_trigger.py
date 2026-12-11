@@ -8,9 +8,10 @@ the previous 24h MTV window ending at `CQ_END_HOUR` (17:00 PT) where RTS
 skipped tests, skips CQ builds already covered by a completed (SUCCESS or
 FAILURE) runner build, and queues the newest build per patchset, submitted
 patchsets first (queried in Gerrit) and builders interleaved round-robin. Then
-it runs up to `MAX_CONCURRENT_BUILDS` runner builds at a time, at most
-`MAX_CONCURRENT_PER_OS` per OS (retrying once on an `INFRA_FAILURE` that didn't
-time out), until the queue is empty or it's `deadline_hour` MTV.
+it runs up to `MAX_CONCURRENT_BUILDS` runner builds at a time, capped per OS
+pool by `MAX_CONCURRENT_PER_OS` (falling back to `DEFAULT_MAX_CONCURRENT_PER_OS`
+for unlisted pools), retrying once on an `INFRA_FAILURE` that didn't time out,
+until the queue is empty or it's `deadline_hour` MTV.
 
 Each runner gets its CQ orchestrator build ID (`cq_build_id`) and the CQ
 build's `$bootstrap/properties` so the polymorphic runner can bootstrap the
@@ -106,10 +107,20 @@ GERRIT_BATCH_SIZE = 100
 LOOKBACK_HOURS = 24
 # Stops reading a builder after this many consecutive ineligible CQ builds.
 MAX_BUILDER_SKIPS = 10
-MAX_CONCURRENT_BUILDS = 5
-MAX_CONCURRENT_PER_OS = 2
-# Stops launching runners after this many Buildbucket get errors.
-MAX_READ_ERRORS = 10
+# Initial ramp toward running 100% of weekday submitted CQ builds, keeping
+# android at 2 until crbug.com/594389600 lands.
+MAX_CONCURRENT_BUILDS = 16
+MAX_CONCURRENT_PER_OS = {
+  'linux': 6,
+  'win': 4,
+  'mac': 4,
+  'android': 2,
+}
+# Fallback per-OS concurrency cap for unlisted OS pools.
+DEFAULT_MAX_CONCURRENT_PER_OS = 2
+# Stops launching runners after this many Buildbucket get errors (two waves so
+# one brief outage doesn't stop the night).
+MAX_READ_ERRORS = 2 * MAX_CONCURRENT_BUILDS
 MAX_RETRIES = 1
 # Keeps the summary below recipe_engine's 4000 byte limit.
 MAX_SUMMARY_ITEMS = 20
@@ -560,10 +571,10 @@ def _run_runners(
 ) -> _RunResults:
   """Runs the runners for `builds` in order until `deadline`.
 
-  Runs up to `MAX_CONCURRENT_BUILDS` at a time and at most
-  `MAX_CONCURRENT_PER_OS` per OS bot pool. Stops after `MAX_READ_ERRORS`
-  Buildbucket get errors, and stops a builder after `MAX_BUILDER_SKIPS`
-  consecutive ineligible CQ builds.
+  Runs up to `MAX_CONCURRENT_BUILDS` at a time, capped per OS bot pool by
+  `MAX_CONCURRENT_PER_OS` (falling back to `DEFAULT_MAX_CONCURRENT_PER_OS` for
+  unlisted pools). Stops after `MAX_READ_ERRORS` Buildbucket get errors, and
+  stops a builder after `MAX_BUILDER_SKIPS` consecutive ineligible CQ builds.
   """
   queued = list(builds)
   platforms = _builder_platforms(api, queued)
@@ -581,7 +592,9 @@ def _run_runners(
           queued.pop(i)
           for i, b in enumerate(queued)
           if active_os.get(platforms[b.builder.builder], 0)
-          < MAX_CONCURRENT_PER_OS
+          < MAX_CONCURRENT_PER_OS.get(
+            platforms[b.builder.builder], DEFAULT_MAX_CONCURRENT_PER_OS
+          )
         ),
         None,
       )
@@ -854,6 +867,13 @@ def GenTests(api: TEST_DEPS):
       == [{'startTime': start_time, 'endTime': end_time}]
     )
 
+  def check_launch_order(check, steps, builders):
+    launched = steps['record launched runners'].output_properties[
+      'launched_runners'
+    ]
+    ordered = sorted(launched, key=lambda r: int(r['runner_build_id']))
+    check([r['cq_builder'] for r in ordered] == builders)
+
   def utc_seed(*args):
     return api.time.seed(
       datetime.datetime(*args, tzinfo=datetime.timezone.utc).timestamp()
@@ -1008,18 +1028,41 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
 
-  # At most MAX_CONCURRENT_PER_OS (2) runners of the same OS bot pool run at a
-  # time (with target_platform chromeos and fuchsia mapped to linux and ios to
-  # mac), so the 3rd Linux and 3rd Mac pool builds wait while win-rel takes the
-  # 5th worker.
+  # Per-OS caps come from MAX_CONCURRENT_PER_OS (chromeos and fuchsia map to
+  # linux, ios to mac) with DEFAULT_MAX_CONCURRENT_PER_OS (2) for unlisted
+  # pools. 23 builders exceed every cap. Wave 1 hits MAX_CONCURRENT_BUILDS (16)
+  # with 2 android, 6 linux, 4 mac, 2 other and 2 win. Wave 2 reaches win's cap
+  # of 4 before win-e-rel waits behind other-c-rel.
   per_os_builds = [
-    cq_build(1, 'custom-try-rel', target_platform='linux'),
-    cq_build(2, 'linux-chromeos-rel', target_platform='chromeos'),
-    cq_build(3, 'fuchsia-x64-cast-receiver-rel', target_platform='fuchsia'),
-    cq_build(4, 'mac-rel', target_platform='mac'),
-    cq_build(5, 'ios-simulator', target_platform='ios'),
-    cq_build(6, 'mac14-arm64-rel', target_platform='mac'),
-    cq_build(7, 'win-rel', target_platform='win'),
+    cq_build(i, builder, target_platform=platform)
+    for i, (builder, platform) in enumerate(
+      [
+        ('android-arm-rel', 'android'),
+        ('android-arm64-rel', 'android'),
+        ('android-x86-rel', 'android'),
+        ('custom-try-rel', 'linux'),
+        ('fuchsia-x64-cast-receiver-rel', 'fuchsia'),
+        ('ios-simulator', 'ios'),
+        ('linux-a-rel', 'linux'),
+        ('linux-b-rel', 'linux'),
+        ('linux-c-rel', 'linux'),
+        ('linux-chromeos-rel', 'chromeos'),
+        ('linux-d-rel', 'linux'),
+        ('mac-a-rel', 'mac'),
+        ('mac-b-rel', 'mac'),
+        ('mac-c-rel', 'mac'),
+        ('mac-d-rel', 'mac'),
+        ('other-a-rel', 'other'),
+        ('other-b-rel', 'other'),
+        ('other-c-rel', 'other'),
+        ('win-a-rel', 'win'),
+        ('win-b-rel', 'win'),
+        ('win-c-rel', 'win'),
+        ('win-d-rel', 'win'),
+        ('win-e-rel', 'win'),
+      ],
+      1,
+    )
   ]
   yield api.test(
     'per_os_cap',
@@ -1030,51 +1073,33 @@ def GenTests(api: TEST_DEPS):
     ),
     read(*per_os_builds),
     api.post_check(
-      post_process.PropertyEquals,
-      'launched_runners',
+      check_launch_order,
       [
-        {
-          'cq_build_id': '1',
-          'cq_builder': 'custom-try-rel',
-          'submitted': False,
-          'runner_build_id': '8922054662172514000',
-        },
-        {
-          'cq_build_id': '3',
-          'cq_builder': 'fuchsia-x64-cast-receiver-rel',
-          'submitted': False,
-          'runner_build_id': '8922054662172514001',
-        },
-        {
-          'cq_build_id': '5',
-          'cq_builder': 'ios-simulator',
-          'submitted': False,
-          'runner_build_id': '8922054662172514002',
-        },
-        {
-          'cq_build_id': '2',
-          'cq_builder': 'linux-chromeos-rel',
-          'submitted': False,
-          'runner_build_id': '8922054662172514005',
-        },
-        {
-          'cq_build_id': '4',
-          'cq_builder': 'mac-rel',
-          'submitted': False,
-          'runner_build_id': '8922054662172514003',
-        },
-        {
-          'cq_build_id': '6',
-          'cq_builder': 'mac14-arm64-rel',
-          'submitted': False,
-          'runner_build_id': '8922054662172514006',
-        },
-        {
-          'cq_build_id': '7',
-          'cq_builder': 'win-rel',
-          'submitted': False,
-          'runner_build_id': '8922054662172514004',
-        },
+        # Wave 1.
+        'android-arm-rel',
+        'android-arm64-rel',
+        'custom-try-rel',
+        'fuchsia-x64-cast-receiver-rel',
+        'ios-simulator',
+        'linux-a-rel',
+        'linux-b-rel',
+        'linux-c-rel',
+        'linux-chromeos-rel',
+        'mac-a-rel',
+        'mac-b-rel',
+        'mac-c-rel',
+        'other-a-rel',
+        'other-b-rel',
+        'win-a-rel',
+        'win-b-rel',
+        # Wave 2.
+        'android-x86-rel',
+        'win-c-rel',
+        'linux-d-rel',
+        'win-d-rel',
+        'mac-d-rel',
+        'other-c-rel',
+        'win-e-rel',
       ],
     ),
     api.post_process(post_process.DropExpectation),
@@ -1239,8 +1264,8 @@ def GenTests(api: TEST_DEPS):
   # offset: utc_seed is 5h before 02:05 UTC (utcnow advances by step), so the
   # 2nd worker hits 12:05 UTC: past 05:00 PDT (12:00 UTC) on spring-forward
   # (1 launched) but before 05:00 PST (13:00 UTC) on fall-back (2 launched,
-  # 3rd stops at 17:05 UTC). Distinct builders avoid MAX_CONCURRENT_PER_OS=2
-  # masking the 3rd worker's deadline check.
+  # 3rd stops at 17:05 UTC). Distinct builders avoid
+  # DEFAULT_MAX_CONCURRENT_PER_OS=2 masking the 3rd worker's deadline check.
   overnight_builds = [
     cq_build(1, 'linux-rel'),
     cq_build(2, 'mac-rel'),
@@ -1364,9 +1389,9 @@ def GenTests(api: TEST_DEPS):
   # Stops launching after MAX_READ_ERRORS Buildbucket get errors so an outage
   # doesn't burn through the whole queue.
   read_cap_builds = [cq_build(i) for i in range(1, MAX_READ_ERRORS + 3)]
-  # Build ID hash order leaves builds 6 and 5 unattempted after
+  # Build ID hash order leaves builds 5 and 20 unattempted after
   # MAX_READ_ERRORS.
-  unattempted_read_ids = (6, 5)
+  unattempted_read_ids = (5, 20)
   yield api.test(
     'read_error_cap',
     trigger_build,
