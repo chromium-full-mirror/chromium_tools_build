@@ -261,7 +261,7 @@ def BASE(c):
       'infra/tools/mac_toolchain/${platform}'
     )
     c.mac_toolchain.installer_version = (
-      'git_revision:69b017921c0fb07ddc9781049d9d09a9948c7d1d'
+      'git_revision:052c60afad74af770f11bf6650ea52483c974078'
     )
     c.mac_toolchain.installer_cmd = 'mac_toolchain'
 
