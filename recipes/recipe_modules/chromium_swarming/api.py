@@ -68,6 +68,27 @@ _ALLOWED_BUILD_PROPERTIES = [
 ]
 
 
+def tags_to_dict(
+  tags: Iterable[str] | None,
+) -> collections.defaultdict[str, list[str]]:
+  """Converts an iterable of 'key:value' tag strings into a dict of lists.
+
+  Args:
+    tags: An iterable of 'key:value' strings, or None.
+
+  Returns:
+    A defaultdict mapping each tag key to a list of its values.
+  """
+  tags_dict: collections.defaultdict[str, list[str]] = collections.defaultdict(
+    list
+  )
+  for tag in tags or ():
+    kv = tag.split(':', 1)
+    assert len(kv) == 2, f'Invalid tag format (expected "key:value"): {tag!r}'
+    tags_dict[kv[0]].append(kv[1])
+  return tags_dict
+
+
 def _parse_time(value):
   """Converts serialized time from the API to datetime.datetime."""
   # When microseconds are 0, the '.123456' suffix is elided. This means the
@@ -918,14 +939,12 @@ class SwarmingApi(recipe_api.RecipeApi):
       req = req.with_realm(self.m.buildbucket.builder_realm)
     req = req.with_resultdb()
 
-    # if there are duplicate keys, the last one wins.
-    tags_by_key = {
-      pair[0]: pair[1] for pair in map(lambda t: t.split(':', 1), req.tags)
-    }
+    tags_by_key = tags_to_dict(req.tags)
 
     # tags for 'test_suite' and 'stepname' must be present.
-    step_name = tags_by_key.get('stepname')
-    test_suite = tags_by_key.get('test_suite')
+    # if there are duplicate keys, the last one wins.
+    step_name = tags_by_key.get('stepname', [None])[-1]
+    test_suite = tags_by_key.get('test_suite', [None])[-1]
     assert step_name, 'missing tag "stepname"'
     assert test_suite, 'missing tag "test_suite"'
 
@@ -985,11 +1004,7 @@ class SwarmingApi(recipe_api.RecipeApi):
     # TODO(crbug.com/894045): Remove this method once we have fully migrated
     # to use swarming recipe module to trigger tasks.
     task_slice = task.request[0].with_named_caches(task.named_caches)
-    tags = collections.defaultdict(list)
-    for t in self._generate_trigger_task_tags(task, task_slice):
-      kv = t.split(':', 1)
-      assert len(kv) == 2
-      tags[kv[0]].append(kv[1])
+    tags = tags_to_dict(self._generate_trigger_task_tags(task, task_slice))
     task_request = self._maybe_enable_resultdb_for_task(
       task.request.with_slice(0, task_slice).with_tags(tags), resultdb
     )
@@ -1277,11 +1292,7 @@ class SwarmingApi(recipe_api.RecipeApi):
     if task.extra_args:
       req_slice = req_slice.with_command(req_slice.command + task.extra_args)
 
-    tags_dict = collections.defaultdict(list)
-    for t in self._generate_trigger_task_tags(task, req_slice):
-      kv = t.split(':', 1)
-      assert len(kv) == 2
-      tags_dict[kv[0]].append(kv[1])
+    tags_dict = tags_to_dict(self._generate_trigger_task_tags(task, req_slice))
     tags_dict.update(
       {
         'shard_index': [str(shard_index)],
