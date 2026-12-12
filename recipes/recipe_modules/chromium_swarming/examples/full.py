@@ -239,17 +239,19 @@ def RunSteps(
     task_slice = task_request[0]
     task_dimensions = task_slice.dimensions
     task_dimensions['os'] = target_os
-    task.tags.add('os:' + platform)
+    tags = {'os': [platform]}
 
     # test_suite is required, if resultdb is enabled.
     if resultdb.enable:
-      task.tags.add('test_suite:chromium_test')
+      tags['test_suite'] = ['chromium_test']
     ensure_file = task_slice.cipd_ensure_file
     ensure_file.add_package('super/awesome/pkg', 'git_revision:deadbeef', 'bin')
     task_slice = task_slice.with_dimensions(
       **task_dimensions
     ).with_cipd_ensure_file(ensure_file)
-    task.request = task_request.with_slice(0, task_slice)
+    task.request = chromium_swarming.add_tags(
+      task_request.with_slice(0, task_slice), tags
+    )
     tasks.append(task)
 
   # Launch all tasks.

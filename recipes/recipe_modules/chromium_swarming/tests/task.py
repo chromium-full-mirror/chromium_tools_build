@@ -63,9 +63,33 @@ def RunSteps(api: DEPS):
   task.named_caches = dict(api.properties.get('named_caches', {}))
   task.request = task.request.with_slice(0, task_slice)
 
+  if api.properties.get('check_persisted_tags'):
+    task.request = chromium_swarming.add_tags(
+      task.request, {'custom_key': ['val1']}
+    )
+    task.request = chromium_swarming.add_tags(
+      task.request, {'custom_key': ['val1', 'val2'], 'other_key': ['foo']}
+    )
+    try:
+      chromium_swarming.add_tags(task.request, {'bad_key': 'bare_string'})
+    except AssertionError:
+      pass
+    else:  # pragma: no cover
+      raise AssertionError('Expected AssertionError for string tag values')
+
   if api.properties.get('containment_type'):
     task.containment_type = api.properties['containment_type']
   api.chromium_swarming.trigger_task(task)
+  if api.properties.get('check_persisted_tags'):
+    persisted = chromium_swarming.tags_to_dict(task.request.tags)
+    assert persisted['custom_key'] == ['val1', 'val2'], persisted
+    assert persisted['other_key'] == ['foo'], persisted
+    assert 'botname' in persisted, persisted
+    assert 'build_is_experimental' in persisted, persisted
+    assert persisted['name'] == ['tagged'], persisted
+    assert persisted['stepname'] == ['tagged task'], persisted
+    assert 'shard_index' not in persisted, persisted
+    assert 'shard_count' not in persisted, persisted
   api.chromium_swarming.collect_task(task)
 
 
@@ -274,5 +298,22 @@ def GenTests(api: TEST_DEPS):
     'canceled_before_collect',
     api.properties(task_name='task'),
     api.runtime.global_shutdown_on_step('task'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'persisted_tags',
+    api.properties(task_name='tagged task', check_persisted_tags=True),
+    api.post_check(
+      api.swarming.check_triggered_request,
+      '[trigger] tagged task',
+      lambda check, req: (
+        check('custom_key:val1' in req.tags),
+        check('custom_key:val2' in req.tags),
+        check('other_key:foo' in req.tags),
+        check('shard_index:0' in req.tags),
+        check('shard_count:1' in req.tags),
+      ),
+    ),
     api.post_process(post_process.DropExpectation),
   )

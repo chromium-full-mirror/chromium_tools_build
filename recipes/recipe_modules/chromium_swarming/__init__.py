@@ -72,7 +72,7 @@ PROPERTIES = properties_pb.InputProperties
 # TODO(phajdan.jr): provide coverage (http://crbug.com/693058).
 DISABLE_STRICT_COVERAGE = True
 
-from .api import SwarmingTask, tags_to_dict  # noqa: E402, F401
+from .api import SwarmingTask, add_tags, tags_to_dict  # noqa: E402, F401
 
 from .api import SwarmingApi as API  # noqa: E402, F401
 from .test_api import SwarmingTestApi as TEST_API  # noqa: E402, F401

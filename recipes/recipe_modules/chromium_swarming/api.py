@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import collections
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 import copy
 import datetime
 import decimal
@@ -87,6 +87,47 @@ def tags_to_dict(
     assert len(kv) == 2, f'Invalid tag format (expected "key:value"): {tag!r}'
     tags_dict[kv[0]].append(kv[1])
   return tags_dict
+
+
+def add_tags(
+  request,
+  tags: Mapping[str, Sequence[str]],
+):
+  """Returns a copy of `request` with `tags` merged into its existing tags.
+
+  Unlike `TaskRequest.with_tags()`, which overwrites existing tags, this helper
+  preserves existing tags on `request` and deduplicates identical key:value
+  pairs.
+
+  Args:
+    request: A swarming.TaskRequest instance.
+    tags: Mapping of tag key to sequence of string values to attach.
+
+  Returns:
+    A new swarming.TaskRequest with the merged tags.
+  """
+  assert isinstance(tags, Mapping), (
+    f'Expected Mapping for tags, got {type(tags).__name__}'
+  )
+  merged = tags_to_dict(request.tags)
+  for key, values in tags.items():
+    assert isinstance(key, str), (
+      f'Tag key must be str, got {type(key).__name__}: {key!r}'
+    )
+    assert isinstance(values, Sequence) and not isinstance(
+      values, (str, bytes)
+    ), (
+      f'Tag values for {key!r} must be a sequence of strings, '
+      f'got {type(values).__name__}: {values!r}'
+    )
+    for value in values:
+      assert isinstance(value, str), (
+        f'Tag value for {key!r} must be str, '
+        f'got {type(value).__name__}: {value!r}'
+      )
+      if value not in merged[key]:
+        merged[key].append(value)
+  return request.with_tags(merged)
 
 
 def _parse_time(value):
@@ -202,13 +243,25 @@ class SwarmingApi(recipe_api.RecipeApi):
     self.add_default_tag(
       'build_is_experimental:' + str(self.m.runtime.is_experimental).lower()
     )
-    if self.m.buildbucket.build.builder.builder:
+    builder_id = self.m.buildbucket.build.builder
+    if builder_id.builder:
+      self.add_default_tag('project:' + builder_id.project)
+      self.add_default_tag('bucket:' + builder_id.bucket)
+      self.add_default_tag('buildername:' + builder_id.builder)
+    if builder_id.bucket and builder_id.project:
       self.add_default_tag(
-        'project:' + self.m.buildbucket.build.builder.project
+        'spec_name:%s.%s:%s'
+        % (builder_id.project, builder_id.bucket, builder_id.builder)
       )
-      self.add_default_tag('bucket:' + self.m.buildbucket.build.builder.bucket)
+    if self.m.buildbucket.builder_name and self.m.buildbucket.build.number:
+      self.add_default_tag('buildnumber:%s' % self.m.buildbucket.build.number)
+    builder_group = self.m.builder_group.for_current
+    if builder_group:
+      self.add_default_tag('builder_group:' + builder_group)
+    self.add_default_tag('botname:%s' % self.m.swarming.bot_id)
+    for cl in self.m.buildbucket.build.input.gerrit_changes:
       self.add_default_tag(
-        'buildername:' + self.m.buildbucket.build.builder.builder
+        'gerrit:https://%s/c/%s/%s' % (cl.host, cl.change, cl.patchset)
       )
 
   @recipe_util.returns_placeholder
@@ -531,15 +584,6 @@ class SwarmingApi(recipe_api.RecipeApi):
 
     shard_indices = shard_indices or range(shards)
 
-    spec_name = ''
-    builder_id = self.m.buildbucket.build.builder
-    if builder_id.bucket and builder_id.project:
-      spec_name = '%s.%s:%s' % (
-        builder_id.project,
-        builder_id.bucket,
-        builder_id.builder,
-      )
-
     builder_info = None
     buildername = self.m.buildbucket.builder_name
     if buildername:
@@ -584,7 +628,6 @@ class SwarmingApi(recipe_api.RecipeApi):
       optional_dimensions=optional_dimensions,
       shard_indices=shard_indices,
       shards=shards,
-      spec_name=spec_name,
       task_output_dir=task_output_dir,
       task_to_retry=task_to_retry,
       build_properties=build_properties,
@@ -823,6 +866,15 @@ class SwarmingApi(recipe_api.RecipeApi):
     # triggered.
     self._pending_tasks.add(task.task_name)
 
+    # Persist module-default and task-level tags onto task.request so they are
+    # reachable from task.request after triggering.
+    task_tags = tags_to_dict(self._default_tags)
+    if task.request[0].cas_input_root:
+      task_tags['data'].append(task.request[0].cas_input_root)
+    task_tags['name'].append(task.request.name.split(' ')[0])
+    task_tags['stepname'].append(self.get_step_name('', task))
+    task.request = add_tags(task.request, task_tags)
+
     tasks = {}
 
     # The public interface for perf_device_trigger.py and the default trigger
@@ -872,38 +924,6 @@ class SwarmingApi(recipe_api.RecipeApi):
 
     trigger_output = {'tasks': tasks}
     task.raw_trigger_output = trigger_output
-
-  def _generate_trigger_task_tags(self, task, task_slice):
-    """Generates the tags for the triggered task.
-
-    Returns:
-      tags: A list of tag key:value pairs
-    """
-    tags = set(task.tags)
-    task_request = task.request
-    tags.update(task_request.tags or ())
-    tags.update(self._default_tags)
-
-    if task_slice.cas_input_root:
-      tags.add('data:' + task_slice.cas_input_root)
-    tags.add('name:' + task_request.name.split(' ')[0])
-    builder_group = self.m.builder_group.for_current
-    if builder_group:
-      tags.add('builder_group:' + builder_group)
-
-    if task.spec_name:
-      tags.add('spec_name:' + task.spec_name)
-
-    if task.builder_info:
-      if not task.builder_info[1] == -1:
-        tags.add('buildnumber:%s' % task.builder_info[1])
-
-    tags.add('botname:%s' % self.m.swarming.bot_id)
-
-    tags.add('stepname:%s' % self.get_step_name('', task))
-    for cl in self.m.buildbucket.build.input.gerrit_changes:
-      tags.add('gerrit:https://%s/c/%s/%s' % (cl.host, cl.change, cl.patchset))
-    return tags
 
   def _maybe_enable_resultdb_for_task(self, req, resultdb):
     """Enables resultdb for a given task.
@@ -1004,9 +1024,8 @@ class SwarmingApi(recipe_api.RecipeApi):
     # TODO(crbug.com/894045): Remove this method once we have fully migrated
     # to use swarming recipe module to trigger tasks.
     task_slice = task.request[0].with_named_caches(task.named_caches)
-    tags = tags_to_dict(self._generate_trigger_task_tags(task, task_slice))
     task_request = self._maybe_enable_resultdb_for_task(
-      task.request.with_slice(0, task_slice).with_tags(tags), resultdb
+      task.request.with_slice(0, task_slice), resultdb
     )
     # refresh task_slice, as _maybe_enable_resultdb_for_task() could modify
     # the first slice.
@@ -1292,14 +1311,6 @@ class SwarmingApi(recipe_api.RecipeApi):
     if task.extra_args:
       req_slice = req_slice.with_command(req_slice.command + task.extra_args)
 
-    tags_dict = tags_to_dict(self._generate_trigger_task_tags(task, req_slice))
-    tags_dict.update(
-      {
-        'shard_index': [str(shard_index)],
-        'shard_count': [str(task.shards)],
-      }
-    )
-
     slices = []
     if task.optional_dimensions:
       prev_exp = 0
@@ -1321,7 +1332,13 @@ class SwarmingApi(recipe_api.RecipeApi):
     for s in slices[1:]:
       req = req.add_slice(s)
 
-    req = req.with_tags(tags_dict)
+    req = add_tags(
+      req,
+      {
+        'shard_index': [str(shard_index)],
+        'shard_count': [str(task.shards)],
+      },
+    )
     req = self._maybe_enable_resultdb_for_task(req, resultdb)
     return self.m.swarming.trigger(
       self.get_step_name('trigger', task),
@@ -2086,7 +2103,6 @@ class SwarmingTask:
     extra_args,
     shards,
     shard_indices,
-    spec_name,
     task_output_dir,
     build_properties=None,
     builder_info=None,
@@ -2123,7 +2139,6 @@ class SwarmingTask:
       * merge: An optional `chromium_swarming.MergeScript`.
       * named_caches: a dict {name: relpath} requesting a cache named `name`
           to be installed in `relpath` relative to the task root directory..
-      * spec_name: task spec name. Used in monitoring.
       * task_output_dir: if defined, the directory where task results are placed
           during the collect step.
       * task_to_retry: Task object. If set, indicates that this task is a
@@ -2154,8 +2169,6 @@ class SwarmingTask:
     self.request = request
     self.shards = shards
     self.shard_indices = shard_indices
-    self.spec_name = spec_name
-    self.tags = set()
     self.task_output_dir = task_output_dir
     self.task_to_retry = task_to_retry
     self.trigger_script = trigger_script or {}

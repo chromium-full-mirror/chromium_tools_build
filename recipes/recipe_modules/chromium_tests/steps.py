@@ -2990,11 +2990,11 @@ class SwarmingTest(Test, AbstractSwarmingTest):
     if self.spec.realm:
       task_request = task_request.with_realm(self.spec.realm)
 
-    task.request = (
+    task.request = chromium_swarming.add_tags(
       task_request.with_slice(0, task_slice)
       .with_name(self.step_name(suffix))
-      .with_service_account(self.spec.service_account or '')
-      .with_tags(tags)
+      .with_service_account(self.spec.service_account or ''),
+      tags,
     )
     return task
 
