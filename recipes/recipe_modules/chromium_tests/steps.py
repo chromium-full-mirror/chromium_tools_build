@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import abc
 import attr
-from collections.abc import Iterable, Set
+from collections.abc import Iterable, Sequence, Set
 import contextlib
 from enum import StrEnum
 import hashlib
@@ -41,6 +41,7 @@ import itertools
 import inspect
 import re
 import struct
+from typing import TypedDict
 import urllib
 
 from recipe_engine import step_data
@@ -2255,23 +2256,7 @@ def _archive_layout_test_results(
   archive_step_name = 'archive results for ' + step_name
 
   cmd += ['--bot-utils-gsutil-py-path', api.depot_tools.gsutil_py_path]
-  archive_result = api.step(archive_step_name, cmd)
-
-  # TODO(tansell): Move this to render_results function
-  sanitized_buildername = re.sub('[ .()]', '_', buildername)
-
-  # Also link the new version of results.html which would fetch test results
-  # from result DB. It will have parameters in following format:
-  # ?json=<full_results_jsonp.js>
-  base = f"https://{gcs_bucket}.storage.googleapis.com/results.html"
-  path_full_results_jsonp = "%s/%s/%s/full_results_jsonp.js" % (
-    sanitized_buildername,
-    buildnumber,
-    urllib.parse.quote(step_name),
-  )
-  web_test_results = f"{base}?json={path_full_results_jsonp}"
-  archive_result.presentation.links['web_test_results'] = web_test_results
-  return web_test_results
+  api.step(archive_step_name, cmd)
 
 
 @attrs()
@@ -3328,6 +3313,15 @@ class LocalIsolatedScriptTest(LocalTest):
     self.api.m.step.raise_on_failure(step_result, status)
 
 
+class WebTestResultsLink(TypedDict):
+  """Data for linking a web test step's results viewer (`results.html`)."""
+
+  # The ID of the ResultDB invocation with the `results.html` artifact.
+  invocation_id: str
+  # The swarming task IDs of the step's shards.
+  task_ids: Sequence[str]
+
+
 @attrs()
 class SwarmingIsolatedScriptTestSpec(SwarmingTestSpec):
   """Spec for a test that runs an isolated script via swarming.
@@ -3352,6 +3346,49 @@ class SwarmingIsolatedScriptTestSpec(SwarmingTestSpec):
 
 
 class SwarmingIsolatedScriptTest(SwarmingTest):
+  def _link_web_test_results(
+    self,
+    suffix: str,
+    step_result: step_data.StepData,
+  ) -> None:
+    """Link a web test step's results viewer.
+
+    The viewer is a static invocation-level `results.html` artifact, which loads
+    and merges the results of the step's shards. This adds a step that links the
+    first shard's viewer.
+
+    Args:
+      suffix: The suffix of the step that collected the shards.
+      step_result: The step that collected the shards.
+    """
+    task = self._tasks[suffix]
+    task_ids = task.get_task_ids()
+    if not task_ids:  # pragma: no cover
+      return
+    swarming_host = urllib.parse.urlsplit(task.server).netloc
+    # ResultDB invocations are named after each task's run ID, which ends in '1'
+    # where the task ID ends in '0'. Any shard's `results.html` will do, since
+    # the static file should be the same.
+    invocation_id = f'task-{swarming_host}-{task_ids[0][:-1]}1'
+    step_name = step_result.name_tokens[-1]
+    link_step = self.api.m.step.empty(f'web test results for {step_name}')
+    # The step's summary is just the link, so that the link is visible even when
+    # the step is collapsed.
+    link_step.presentation.links['web_test_results'] = urllib.parse.urlunsplit(
+      (
+        'https',
+        'ci.chromium.org',
+        f'/raw-artifact/invocations/{invocation_id}/artifacts/results.html',
+        urllib.parse.urlencode({'task_id': task_ids}, doseq=True),
+        '',
+      )
+    )
+    self.api.add_web_test_results_link(
+      link_step,
+      step_name,
+      WebTestResultsLink(invocation_id=invocation_id, task_ids=task_ids),
+    )
+
   def compile_targets(self) -> Iterable[str]:
     return [self.target_name]
 
@@ -3397,6 +3434,7 @@ class SwarmingIsolatedScriptTest(SwarmingTest):
     step_result: step_data.StepData,
   ) -> None:
     if self.spec.results_handler_name == 'layout tests':
+      self._link_web_test_results(suffix, step_result)
       upload_step_name = step_result.name_tokens[-1]
       swarm_task_ids = self._tasks[suffix].get_task_ids()
       _archive_layout_test_results(

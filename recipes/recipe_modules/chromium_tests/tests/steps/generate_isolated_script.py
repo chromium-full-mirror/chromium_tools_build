@@ -77,6 +77,18 @@ def RunSteps(api: DEPS):
 
 
 def GenTests(api: TEST_DEPS):
+  def web_test_results_prop_published(check, steps, link_step, step_name):
+    """Checks that the output property describes `link_step`'s viewer link."""
+    links = post_process.GetBuildProperties(steps).get('web_test_results', {})
+    if check(list(links) == [step_name]):
+      link = links[step_name]
+      query = '&'.join(f'task_id={task_id}' for task_id in link['task_ids'])
+      expected_url = (
+        'https://ci.chromium.org/raw-artifact/invocations/'
+        f'{link["invocation_id"]}/artifacts/results.html?{query}'
+      )
+      check(steps[link_step].links['web_test_results'] == expected_url)
+
   builder_db = ctbc.BuilderDatabase.create(
     {
       'test-group': {
@@ -434,6 +446,11 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(
       post_process.StepSuccess, 'archive results for blink_web_tests'
+    ),
+    api.post_process(
+      web_test_results_prop_published,
+      'web test results for blink_web_tests on Intel 0xblah GPU on Mac',
+      'blink_web_tests on Intel 0xblah GPU on Mac',
     ),
     api.post_process(post_process.DropExpectation),
   )

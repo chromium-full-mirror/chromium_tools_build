@@ -2492,6 +2492,14 @@
     ]
   },
   {
+    "cmd": [],
+    "name": "web test results for blink_web_tests (with patch)",
+    "~followup_annotations": [
+      "@@@STEP_LINK@web_test_results@https://ci.chromium.org/raw-artifact/invocations/task-example.swarmingserver.appspot.com-1/artifacts/results.html?task_id=0@@@",
+      "@@@SET_BUILD_PROPERTY@web_test_results@{\"blink_web_tests (with patch)\": {\"invocation_id\": \"task-example.swarmingserver.appspot.com-1\", \"task_ids\": [\"0\"]}}@@@"
+    ]
+  },
+  {
     "cmd": [
       "python3",
       "RECIPE_MODULE[build::chromium_tests]/resources/archive_layout_test_results.py",
@@ -2526,10 +2534,7 @@
         "hostname": "rdbhost"
       }
     },
-    "name": "archive results for blink_web_tests (with patch)",
-    "~followup_annotations": [
-      "@@@STEP_LINK@web_test_results@https://chromium-layout-test-archives.storage.googleapis.com/results.html?json=chromium/try/fake-try-builder/571/blink_web_tests%20%28with%20patch%29/full_results_jsonp.js@@@"
-    ]
+    "name": "archive results for blink_web_tests (with patch)"
   },
   {
     "cmd": [],
@@ -3365,6 +3370,14 @@
     ]
   },
   {
+    "cmd": [],
+    "name": "web test results for blink_web_tests (retry shards with patch)",
+    "~followup_annotations": [
+      "@@@STEP_LINK@web_test_results@https://ci.chromium.org/raw-artifact/invocations/task-example.swarmingserver.appspot.com-1/artifacts/results.html?task_id=1@@@",
+      "@@@SET_BUILD_PROPERTY@web_test_results@{\"blink_web_tests (retry shards with patch)\": {\"invocation_id\": \"task-example.swarmingserver.appspot.com-1\", \"task_ids\": [\"1\"]}, \"blink_web_tests (with patch)\": {\"invocation_id\": \"task-example.swarmingserver.appspot.com-1\", \"task_ids\": [\"0\"]}}@@@"
+    ]
+  },
+  {
     "cmd": [
       "python3",
       "RECIPE_MODULE[build::chromium_tests]/resources/archive_layout_test_results.py",
@@ -3399,10 +3412,7 @@
         "hostname": "rdbhost"
       }
     },
-    "name": "archive results for blink_web_tests (retry shards with patch)",
-    "~followup_annotations": [
-      "@@@STEP_LINK@web_test_results@https://chromium-layout-test-archives.storage.googleapis.com/results.html?json=chromium/try/fake-try-builder/571/blink_web_tests%20%28retry%20shards%20with%20patch%29/full_results_jsonp.js@@@"
-    ]
+    "name": "archive results for blink_web_tests (retry shards with patch)"
   },
   {
     "cmd": [],

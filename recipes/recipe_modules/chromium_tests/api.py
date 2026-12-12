@@ -16,6 +16,7 @@ import traceback  # noqa: F401
 
 from google.protobuf import timestamp_pb2
 from recipe_engine import recipe_api
+from recipe_engine import step_data
 from recipe_engine.config_types import Path
 from recipe_engine.engine_types import freeze
 
@@ -234,6 +235,30 @@ class ChromiumTestsApi(recipe_api.RecipeApi):
     # Files affected by the CL, used by tests with location_filters. None
     # means the affected files are not known, in which case such tests run.
     self._affected_files_for_location_filters: tuple[str, ...] | None = None
+
+    # Maps web test steps' `step_name` tags to their results viewer links.
+    self._web_test_results_links: dict[str, steps.WebTestResultsLink] = {}
+
+  def add_web_test_results_link(
+    self,
+    step_result: step_data.StepData,
+    step_name: str,
+    link: steps.WebTestResultsLink,
+  ) -> None:
+    """Add a web test step's results viewer link to an output property.
+
+    Gerrit's Buildbucket plugin reads this property to link the viewer.
+
+    Args:
+      step_result: The step to set the output property on.
+      step_name: The `step_name` tag of the web test step.
+      link: The data for linking the step's results viewer.
+    """
+    self._web_test_results_links[step_name] = link
+    # Output properties are replaced per top-level key, so write the whole map.
+    step_result.presentation.properties['web_test_results'] = dict(
+      self._web_test_results_links
+    )
 
   def set_affected_files_for_location_filters(
     self, affected_files: Iterable[str]
