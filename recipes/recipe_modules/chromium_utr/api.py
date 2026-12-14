@@ -1072,18 +1072,7 @@ class ChromiumUTRApi(recipe_api.RecipeApi):
       """
       return '*' in filter_arg or ':' in filter_arg
 
-    # avoid circular import
-    from RECIPE_MODULES.build.chromium_tests.steps import (
-      SwarmingIsolatedScriptTest,
-    )
-
     for test in tests:
-      # TODO(crbug.com/335017001): Disable 'layout tests' archiving since we run
-      # ci builders that would point to gcs dirs that devs do not have access
-      # to. Remove when layout tests can be archived
-
-      if isinstance(test, SwarmingIsolatedScriptTest):
-        test.spec = attr.evolve(test.spec, results_handler_name=None)
       # Prevent deduping in case the user is trying to run the same suite in
       # parallel multiple times to suss out flakiness.
       if test.runs_on_swarming:

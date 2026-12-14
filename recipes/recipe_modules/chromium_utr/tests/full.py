@@ -1136,7 +1136,7 @@ target_os=['os']
   )
 
   yield api.test(
-    'SwarmingIsolatedScriptTest_skips_upload',
+    'SwarmingIsolatedScriptTest_links_web_test_results',
     boilerplate(
       test_names=['fake-script-test'],
       target_spec={
@@ -1157,7 +1157,9 @@ target_os=['os']
       },
     ),
     api.post_process(
-      post_process.DoesNotRun, 'web test results for fake-script-test'
+      post_process.HasLink,
+      'web test results for fake-script-test',
+      'web_test_results',
     ),
     api.post_process(post_process.DropExpectation),
   )
