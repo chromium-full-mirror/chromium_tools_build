@@ -69,7 +69,7 @@ _CHILD_BUILDERS = (
   #'fuchsia-clang-tidy-rel',
   #'ios-clang-tidy-rel',
   #'mac-clang-tidy-rel',
-  #'win10-clang-tidy-rel',
+  #'win-clang-tidy-rel',
 )
 _CONDITIONAL_CHILD_BUILDERS = ('mac-clang-tidy-rel',)
 # Probability for including the conditional builder

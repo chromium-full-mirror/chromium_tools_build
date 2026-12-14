@@ -107,6 +107,7 @@ BUILDERS = freeze(
         ),
         'linux-clang-tidy-rel': ClangTidySpec(),
         'mac-clang-tidy-rel': ClangTidySpec(),
+        'win-clang-tidy-rel': ClangTidySpec(),
         'win10-clang-tidy-rel': ClangTidySpec(),
       },
     },
