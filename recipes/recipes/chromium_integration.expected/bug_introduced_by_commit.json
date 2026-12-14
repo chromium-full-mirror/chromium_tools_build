@@ -2212,43 +2212,6 @@
     ]
   },
   {
-    "cmd": [
-      "python3",
-      "RECIPE_MODULE[build::chromium_tests]/resources/archive_layout_test_results.py",
-      "--results-dir",
-      "[START_DIR]/layout-test-results",
-      "--build-number",
-      "571",
-      "--builder-name",
-      "project/ci/V8 Blink Linux",
-      "--gs-bucket",
-      "gs://chromium-layout-test-archives",
-      "--task-ids",
-      "0",
-      "--step-name",
-      "blink_web_tests (with patch)",
-      "--bot-utils-gsutil-py-path",
-      "RECIPE_REPO[depot_tools]/gsutil.py"
-    ],
-    "cwd": "[CACHE]/builder",
-    "env": {
-      "CHROME_HEADLESS": "1"
-    },
-    "luci_context": {
-      "realm": {
-        "name": "project:ci"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "archive results for blink_web_tests (with patch)"
-  },
-  {
     "cmd": [],
     "name": "$debug - all results (with patch)",
     "~followup_annotations": [
@@ -3091,43 +3054,6 @@
       "@@@STEP_LINK@web_test_results@https://ci.chromium.org/raw-artifact/invocations/task-example.swarmingserver.appspot.com-1/artifacts/results.html?task_id=1@@@",
       "@@@SET_BUILD_PROPERTY@web_test_results@{\"blink_web_tests (retry shards with patch)\": {\"invocation_id\": \"task-example.swarmingserver.appspot.com-1\", \"task_ids\": [\"1\"]}, \"blink_web_tests (with patch)\": {\"invocation_id\": \"task-example.swarmingserver.appspot.com-1\", \"task_ids\": [\"0\"]}}@@@"
     ]
-  },
-  {
-    "cmd": [
-      "python3",
-      "RECIPE_MODULE[build::chromium_tests]/resources/archive_layout_test_results.py",
-      "--results-dir",
-      "[START_DIR]/layout-test-results",
-      "--build-number",
-      "571",
-      "--builder-name",
-      "project/ci/V8 Blink Linux",
-      "--gs-bucket",
-      "gs://chromium-layout-test-archives",
-      "--task-ids",
-      "1",
-      "--step-name",
-      "blink_web_tests (retry shards with patch)",
-      "--bot-utils-gsutil-py-path",
-      "RECIPE_REPO[depot_tools]/gsutil.py"
-    ],
-    "cwd": "[CACHE]/builder",
-    "env": {
-      "CHROME_HEADLESS": "1"
-    },
-    "luci_context": {
-      "realm": {
-        "name": "project:ci"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "archive results for blink_web_tests (retry shards with patch)"
   },
   {
     "cmd": [],
@@ -5878,43 +5804,6 @@
     ]
   },
   {
-    "cmd": [
-      "python3",
-      "RECIPE_MODULE[build::chromium_tests]/resources/archive_layout_test_results.py",
-      "--results-dir",
-      "[START_DIR]/layout-test-results",
-      "--build-number",
-      "571",
-      "--builder-name",
-      "project/ci/V8 Blink Linux",
-      "--gs-bucket",
-      "gs://chromium-layout-test-archives",
-      "--task-ids",
-      "2",
-      "--step-name",
-      "blink_web_tests (without patch)",
-      "--bot-utils-gsutil-py-path",
-      "RECIPE_REPO[depot_tools]/gsutil.py"
-    ],
-    "cwd": "[CACHE]/builder",
-    "env": {
-      "CHROME_HEADLESS": "1"
-    },
-    "luci_context": {
-      "realm": {
-        "name": "project:ci"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "archive results for blink_web_tests (without patch)"
-  },
-  {
     "cmd": [],
     "name": "$debug - all results (without patch)",
     "~followup_annotations": [
@@ -5942,41 +5831,6 @@
       "@@@STEP_LOG_LINE@memory usage@\t\tSize of all RDBPerIndividualTestResults entries: 0.00 B@@@",
       "@@@STEP_LOG_END@memory usage@@@"
     ]
-  },
-  {
-    "cmd": [
-      "python3",
-      "RECIPE_MODULE[build::test_utils]/resources/archive_layout_test_results_summary.py",
-      "--test-results-summary-json",
-      "{\"failures\": [\"Test.One\"], \"ignored\": []}",
-      "--build-number",
-      "571",
-      "--builder-name",
-      "V8 Blink Linux",
-      "--gs-bucket",
-      "gs://chromium-layout-test-archives",
-      "--dest-filename",
-      "blink_web_tests_test_results_summary.json",
-      "--bot-utils-gsutil-py-path",
-      "RECIPE_REPO[depot_tools]/gsutil.py"
-    ],
-    "cwd": "[CACHE]/builder",
-    "env": {
-      "CHROME_HEADLESS": "1"
-    },
-    "luci_context": {
-      "realm": {
-        "name": "project:ci"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "archive_test_results_summary"
   },
   {
     "cmd": [],

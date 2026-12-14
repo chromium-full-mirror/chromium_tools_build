@@ -2207,58 +2207,6 @@ class LocalGTestTest(LocalTest):
     self.api.m.step.raise_on_failure(step_result, status)
 
 
-def _clean_step_name(step_name, suffix):
-  """
-  Based on
-  https://crrev.com/48baea8de14f5a17aef2edd7d0b8c00d7bbf7909/go/src/infra/appengine/test-results/frontend/builders.go#260
-  Some tests add 'suffixes' in addition to the regular suffix, in order to
-  distinguish different runs of the same test suite on different hardware. We
-  don't want this to happen for layout test result uploads, since we have no
-  easy way to discover this new name. So, we normalize the step name before
-  uploading results.
-  """
-  if ' ' in step_name:
-    step_name = step_name.split(' ')[0]
-
-  return _add_suffix(step_name, suffix)
-
-
-def _archive_layout_test_results(
-  api, step_name, step_suffix=None, swarm_task_ids=None
-):
-  # LayoutTest's special archive and upload results
-  results_dir = api.path.start_dir / 'layout-test-results'
-
-  buildername = api.buildbucket.builder_full_name
-  buildnumber = api.buildbucket.build.number or api.buildbucket.build.id
-
-  gcs_bucket = 'chromium-layout-test-archives'
-  cmd = [
-    'python3',
-    api.chromium_tests.resource('archive_layout_test_results.py'),
-    '--results-dir',
-    results_dir,
-    '--build-number',
-    buildnumber,
-    '--builder-name',
-    buildername,
-    '--gs-bucket',
-    f'gs://{gcs_bucket}',
-  ]
-  if swarm_task_ids:
-    cmd.extend(['--task-ids', ','.join(swarm_task_ids)])
-
-  # TODO: The naming of the archive step is clunky, but the step should
-  # really be triggered src-side as part of the post-collect merge and
-  # upload, and so this should go away when we make that change.
-  step_name = _clean_step_name(step_name, step_suffix)
-  cmd += ['--step-name', step_name]
-  archive_step_name = 'archive results for ' + step_name
-
-  cmd += ['--bot-utils-gsutil-py-path', api.depot_tools.gsutil_py_path]
-  api.step(archive_step_name, cmd)
-
-
 @attrs()
 class SwarmingTestSpec(TestSpec):
   """Spec for a test that runs via swarming.
@@ -3435,14 +3383,6 @@ class SwarmingIsolatedScriptTest(SwarmingTest):
   ) -> None:
     if self.spec.results_handler_name == 'layout tests':
       self._link_web_test_results(suffix, step_result)
-      upload_step_name = step_result.name_tokens[-1]
-      swarm_task_ids = self._tasks[suffix].get_task_ids()
-      _archive_layout_test_results(
-        self.api.m,
-        upload_step_name,
-        step_suffix=suffix,
-        swarm_task_ids=swarm_task_ids,
-      )
 
 
 @attrs()

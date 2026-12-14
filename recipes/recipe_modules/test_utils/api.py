@@ -1200,17 +1200,6 @@ class TestUtilsApi(recipe_api.RecipeApi):
     ignored_flakes = sorted(ignored_flakes)
 
     suffix = 'test results summary'
-    # There can be multiple blink_web_tests or blink_wpt_tests steps. Archive
-    # the summaries to different files.
-    if test_suite.spec.results_handler_name == 'layout tests':
-      dest_file = '%s_%s.json' % (
-        test_suite.canonical_name,
-        suffix.replace(' ', '_'),
-      )
-      self._archive_test_results_summary(
-        {'failures': new_failures, 'ignored': ignored_failures}, dest_file
-      )
-
     step_name = '%s (%s)' % (test_suite.name, suffix)
     _, truncated_new_failures = self.limit_failures(new_failures)
     _, truncated_ignored_failures = self.limit_failures(ignored_failures)
@@ -1322,26 +1311,6 @@ class TestUtilsApi(recipe_api.RecipeApi):
       ignored_failures_text=self.IGNORED_FAILURES_TEXT,
       ignored_flakes_text=self.IGNORED_FLAKES_TEXT,
     )
-
-  def _archive_test_results_summary(self, test_results_summary, dest_filename):
-    """Archives the test results summary as JSON, storing it alongside the
-    results from the first run."""
-    cmd = [
-      'python3',
-      self.resource('archive_layout_test_results_summary.py'),
-      '--test-results-summary-json',
-      self.m.json.input(test_results_summary),
-      '--build-number',
-      self.m.buildbucket.build.number or self.m.buildbucket.build.id,
-      '--builder-name',
-      self.m.buildbucket.builder_name,
-      '--gs-bucket',
-      'gs://chromium-layout-test-archives',
-      '--dest-filename',
-      dest_filename,
-    ]
-    cmd += ['--bot-utils-gsutil-py-path', self.m.depot_tools.gsutil_py_path]
-    self.m.step('archive_test_results_summary', cmd)
 
   @recipe_util.returns_placeholder
   def gtest_results(self, add_json_log=True, leak_to=None):

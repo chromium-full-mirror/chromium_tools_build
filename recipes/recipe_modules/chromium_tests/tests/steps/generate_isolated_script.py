@@ -445,9 +445,6 @@ def GenTests(api: TEST_DEPS):
       }
     ),
     api.post_process(
-      post_process.StepSuccess, 'archive results for blink_web_tests'
-    ),
-    api.post_process(
       web_test_results_prop_published,
       'web test results for blink_web_tests on Intel 0xblah GPU on Mac',
       'blink_web_tests on Intel 0xblah GPU on Mac',

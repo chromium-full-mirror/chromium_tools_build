@@ -1157,7 +1157,7 @@ target_os=['os']
       },
     ),
     api.post_process(
-      post_process.DoesNotRun, 'archive results for fake-script-test'
+      post_process.DoesNotRun, 'web test results for fake-script-test'
     ),
     api.post_process(post_process.DropExpectation),
   )
