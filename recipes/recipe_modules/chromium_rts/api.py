@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import traceback
 from typing import TYPE_CHECKING
 
@@ -12,14 +13,21 @@ from recipe_engine.config_types import Path
 
 if TYPE_CHECKING:
   from RECIPE_MODULES.build.chromium_tests.steps import Test
+  from RECIPE_MODULES.recipe_engine.futures.api import Future
 
 from . import evaluation
 
 RTS_VARIANT = 'rts'
 RTS_COMPLEMENT_VARIANT = 'rts_complement'
 TEST_RTS_MODEL_EXPERIMENT = 'chromium_rts.filter_file_analysis'
+EXPERIMENTAL_RTS_MODEL_EXPERIMENT = 'chromium_rts.experimental_model'
 RTS_MODEL_CIPD_PREFIX = 'chromium/rts/model/'
 DEFAULT_TARGET_CHANGE_RECALL = 0.95
+PROD_MODEL_REF = 'prod'
+MAX_MODEL_REF_LEN = 64
+MAX_EXPERIMENTAL_MODELS = 3
+EXPERIMENTAL_RTS_SELECT_TIMEOUT_SECS = 30
+VALID_MODEL_REF_RE = re.compile(r'^[a-z0-9][a-z0-9._-]*$')
 
 
 class ChromiumRtsApi(recipe_api.RecipeApi):
@@ -29,6 +37,8 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     super().__init__(**kwargs)
     self._evaluation_future = None
     self._banned_suites = None
+    self._experimental_model_refs: list[str] | None = None
+    self._generated_experimental_model_refs: list[str] = []
     self._overwritten_tests: set[str] = set()
     # Tests running the 'rts_complement' command line, i.e. the skipped tests.
     self._complement_tests: set[str] = set()
@@ -36,15 +46,87 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
 
   def get_experiment_names(self) -> set[str]:
     """Returns the set of RTS experiment names."""
-    return {TEST_RTS_MODEL_EXPERIMENT}
+    return {TEST_RTS_MODEL_EXPERIMENT, EXPERIMENTAL_RTS_MODEL_EXPERIMENT}
+
+  def _should_run_experimental_models(self) -> bool:
+    """Whether experimental RTS models should run in shadow mode."""
+    return (
+      EXPERIMENTAL_RTS_MODEL_EXPERIMENT
+      in self.m.buildbucket.build.input.experiments
+    )
+
+  def get_experimental_model_refs(self) -> list[str]:
+    """Loads and validates active experimental CIPD model refs."""
+    if self._experimental_model_refs is not None:
+      return self._experimental_model_refs
+
+    resource_path = self.resource('rts_experimental_models.json')
+    try:
+      raw_refs = self.m.file.read_json(
+        'read rts_experimental_models.json',
+        resource_path,
+        test_data=[],
+      )
+      read_presentation = self.m.step.active_result.presentation
+      if not isinstance(raw_refs, list):
+        raise ValueError('Expected a JSON list in rts_experimental_models.json')
+    except Exception as e:
+      presentation = self.m.step.active_result.presentation
+      self._record_experimental_rts_failure(
+        e, 'Failed to read experimental models config', presentation
+      )
+      presentation.properties['rts_experimental_config_error'] = str(e)
+      self._experimental_model_refs = []
+      return self._experimental_model_refs
+
+    refs = []
+    seen = set()
+    skipped = []
+    capped = []
+    for ref in raw_refs:
+      if (
+        not isinstance(ref, str)
+        or ref in seen
+        or ref == PROD_MODEL_REF
+        or len(ref) > MAX_MODEL_REF_LEN
+        or ref.endswith('.')
+        or not VALID_MODEL_REF_RE.fullmatch(ref)
+      ):
+        skipped.append(repr(ref))
+        continue
+      seen.add(ref)
+      if len(refs) >= MAX_EXPERIMENTAL_MODELS:
+        capped.append(ref)
+        continue
+      refs.append(ref)
+
+    notes = []
+    if skipped:
+      notes.append(f'Skipped invalid/duplicate refs: {", ".join(skipped)}')
+    if capped:
+      notes.append(
+        f'Ignored refs exceeding max ({MAX_EXPERIMENTAL_MODELS}): '
+        f'{", ".join(capped)}'
+      )
+    if notes:
+      read_presentation.step_text = '\n'.join(notes)
+
+    self._experimental_model_refs = refs
+    return self._experimental_model_refs
+
+  def _should_use_prod_filters(self, tests: list[Test] | None = None) -> bool:
+    """Whether prod RTS filters should be isolated and wired into commands."""
+    if self._rts_disabled:
+      return False
+    return (
+      TEST_RTS_MODEL_EXPERIMENT in self.m.buildbucket.build.input.experiments
+    ) or (tests is not None and any(t.enable_rts_filtering for t in tests))
 
   def _should_generate_filters(self, tests: list[Test] | None = None) -> bool:
     """Whether RTS filter file generation should run."""
-    if self._rts_disabled:
-      return False
-    experiments = self.m.buildbucket.build.input.experiments
-    return (TEST_RTS_MODEL_EXPERIMENT in experiments) or (
-      tests is not None and any(t.enable_rts_filtering for t in tests)
+    return not self._rts_disabled and (
+      self._should_use_prod_filters(tests)
+      or self._should_run_experimental_models()
     )
 
   def _should_analyze(self) -> bool:
@@ -58,6 +140,19 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
   def filter_file_dir(self, build_dir: Path) -> Path:
     """Returns the path to the directory containing the RTS filter files."""
     return build_dir / 'gen' / 'rts'
+
+  def experimental_filter_file_dir(
+    self, build_dir: Path, cipd_ref: str
+  ) -> Path:
+    """Returns the shadow filter directory for an experimental model ref."""
+    return build_dir / 'gen' / 'rts_experiments' / cipd_ref
+
+  def get_filter_file_dirs(self, build_dir: Path) -> list[Path]:
+    """Returns prod and generated experimental filter directories to archive."""
+    return [self.filter_file_dir(build_dir)] + [
+      self.experimental_filter_file_dir(build_dir, ref)
+      for ref in self._generated_experimental_model_refs
+    ]
 
   def _get_isolate_target(self, test: Test) -> str:
     """Returns the isolate target name for a test."""
@@ -100,14 +195,27 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     error: Exception,
     step_text_prefix: str,
     presentation: step_data.StepPresentation,
+    emit_prod_properties: bool = True,
   ) -> None:
     """Disables RTS, records the error reason, and sets output properties."""
     self._rts_disabled = True
     presentation.status = self.m.step.FAILURE
     presentation.step_text = f'{step_text_prefix}: {error}'
     presentation.logs['exception'] = traceback.format_exc().splitlines()
-    presentation.properties['rts_failed'] = True
-    presentation.properties['rts_failure_reason'] = str(error)
+    if emit_prod_properties:
+      presentation.properties['rts_failed'] = True
+      presentation.properties['rts_failure_reason'] = str(error)
+
+  def _record_experimental_rts_failure(
+    self,
+    error: Exception,
+    step_text_prefix: str,
+    presentation: step_data.StepPresentation,
+  ) -> None:
+    """Marks an experimental step failed without affecting prod RTS."""
+    presentation.status = self.m.step.FAILURE
+    presentation.step_text = f'{step_text_prefix}: {error}'
+    presentation.logs['exception'] = traceback.format_exc().splitlines()
 
   def generate_filter_files(
     self,
@@ -117,25 +225,68 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     tests: list[Test] | None = None,
   ) -> None:
     """Generates RTS filter files if RTS is enabled."""
+    self._generated_experimental_model_refs = []
     if not self._should_generate_filters(tests):
       return
+    use_prod = self._should_use_prod_filters(tests)
+    exp_refs = (
+      self.get_experimental_model_refs()
+      if self._should_run_experimental_models()
+      else []
+    )
+    if not use_prod and not exp_refs:
+      return
 
-    try:
-      valid_targets = []
-      if tests:
-        banned_suites = self._get_banned_suites()
-        if banned_suites is None:
-          return
-        targets = {
-          self._get_isolate_target(t)
-          for t in tests
-          if t.is_enabled and t.canonical_name not in banned_suites
-        }
-        valid_targets = sorted(targets - banned_suites)
-
-      model_dir = self._fetch_chromium_rts_model()
-      if not model_dir or self._rts_disabled:
+    valid_targets = []
+    if tests:
+      banned_suites = self._get_banned_suites(emit_prod_properties=use_prod)
+      if banned_suites is None:
         return
+      targets = {
+        self._get_isolate_target(t)
+        for t in tests
+        if t.is_enabled and t.canonical_name not in banned_suites
+      }
+      valid_targets = sorted(targets - banned_suites)
+
+    if not exp_refs:
+      self._generate_prod_filter_files(
+        src_dir, build_dir, affected_files, valid_targets, use_prod
+      )
+      return
+
+    prod_fut = self.m.futures.spawn(
+      self._generate_prod_filter_files,
+      src_dir,
+      build_dir,
+      affected_files,
+      valid_targets,
+      use_prod,
+      __name='rts-prod',
+      __meta=PROD_MODEL_REF,
+    )
+    self._generate_experimental_filter_files(
+      src_dir,
+      build_dir,
+      affected_files,
+      valid_targets,
+      exp_refs,
+      prod_fut,
+    )
+
+  def _generate_prod_filter_files(
+    self,
+    src_dir: Path,
+    build_dir: Path,
+    affected_files: list[str],
+    valid_targets: list[str],
+    use_prod: bool,
+  ) -> bool:
+    """Fetches the prod RTS model and generates prod filter files."""
+    try:
+      model_dir = self._fetch_chromium_rts_model(emit_prod_properties=use_prod)
+      if not model_dir or self._rts_disabled:
+        return False
 
       self._run_rts_select(
         src_dir=src_dir,
@@ -144,13 +295,100 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
         affected_files=affected_files,
         valid_targets=valid_targets,
         step_name='generate chromium-rts filter files',
+        gen_inverse=use_prod,
       )
+      return True
     except Exception as e:
       self._disable_rts_with_reason(
         e,
         'RTS filter generation failed, falling back to all tests',
         self.m.step.active_result.presentation,
+        emit_prod_properties=use_prod,
       )
+      return False
+
+  def _generate_single_experimental_filter_files(
+    self,
+    cipd_ref: str,
+    src_dir: Path,
+    build_dir: Path,
+    affected_files: list[str],
+    valid_targets: list[str],
+  ) -> tuple[str | None, str | None]:
+    """Fetches one experimental model and generates its shadow filters."""
+    model_dir, instance_id, fetch_error = self._fetch_experimental_rts_model(
+      cipd_ref
+    )
+    if not model_dir or not instance_id:
+      return None, fetch_error
+    try:
+      self._run_rts_select(
+        src_dir=src_dir,
+        model_dir=model_dir,
+        out_dir=self.experimental_filter_file_dir(build_dir, cipd_ref),
+        affected_files=affected_files,
+        valid_targets=valid_targets,
+        step_name=f'select ({cipd_ref})',
+        gen_inverse=False,
+        timeout=EXPERIMENTAL_RTS_SELECT_TIMEOUT_SECS,
+      )
+      return instance_id, None
+    except Exception as e:
+      self._record_experimental_rts_failure(
+        e,
+        f'Experimental RTS filter generation failed ({cipd_ref})',
+        self.m.step.active_result.presentation,
+      )
+      return instance_id, str(e)
+
+  def _generate_experimental_filter_files(
+    self,
+    src_dir: Path,
+    build_dir: Path,
+    affected_files: list[str],
+    valid_targets: list[str],
+    exp_refs: list[str],
+    prod_fut: Future[bool],
+  ) -> None:
+    """Generates shadow filter files concurrently alongside prod RTS."""
+    results: dict[str, tuple[str | None, str | None]] = {}
+    prod_ok = False
+    with self.m.step.nest(
+      'generate experimental chromium-rts filter files'
+    ) as nest:
+      exp_futs = [
+        self.m.futures.spawn(
+          self._generate_single_experimental_filter_files,
+          cipd_ref,
+          src_dir,
+          build_dir,
+          affected_files,
+          valid_targets,
+          __name=f'rts-exp-{cipd_ref}',
+          __meta=cipd_ref,
+        )
+        for cipd_ref in exp_refs
+      ]
+      for fut in self.m.futures.iwait([prod_fut, *exp_futs]):
+        if fut is prod_fut:
+          prod_ok = fut.result()
+        else:
+          results[fut.meta] = fut.result()
+
+      if not prod_ok:
+        return
+
+      versions = {
+        ref: instance_id for ref in exp_refs if (instance_id := results[ref][0])
+      }
+      failures = {ref: error for ref in exp_refs if (error := results[ref][1])}
+      self._generated_experimental_model_refs = [
+        ref for ref in exp_refs if results[ref][1] is None
+      ]
+      if versions:
+        nest.properties['rts_experimental_model_versions'] = versions
+      if failures:
+        nest.properties['rts_experimental_failures'] = failures
 
   def _run_rts_select(
     self,
@@ -160,6 +398,8 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     affected_files: list[str],
     valid_targets: list[str],
     step_name: str,
+    gen_inverse: bool = True,
+    timeout: int | None = None,
   ) -> None:
     """Runs rts-chromium select to generate filter files into out_dir."""
     exe_name = 'rts-chromium'
@@ -182,8 +422,9 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
       str(DEFAULT_TARGET_CHANGE_RECALL),
       '-change-ref',
       'HEAD~',
-      '-gen-inverse',
     ]
+    if gen_inverse:
+      cmd.append('-gen-inverse')
     if valid_targets:
       cmd.extend(
         [
@@ -196,6 +437,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
       step_name,
       cmd,
       stderr=self.m.raw_io.output_text(add_output_log=True, name='stderr'),
+      timeout=timeout,
     )
 
     if step_result.stderr:
@@ -207,7 +449,9 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
       if warnings:
         step_result.presentation.step_text = '\n'.join(warnings)
 
-  def _get_banned_suites(self) -> set[str] | None:
+  def _get_banned_suites(
+    self, emit_prod_properties: bool = True
+  ) -> set[str] | None:
     """Loads and resolves the banned suites for the current builder."""
     if self._banned_suites is not None:
       return self._banned_suites
@@ -231,6 +475,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
         e,
         'Failed to read banned suites, disabling RTS',
         self.m.step.active_result.presentation,
+        emit_prod_properties=emit_prod_properties,
       )
       return None
 
@@ -252,12 +497,14 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     )
     return instance_id
 
-  def _fetch_chromium_rts_model(self) -> Path | None:
+  def _fetch_chromium_rts_model(
+    self, emit_prod_properties: bool = True
+  ) -> Path | None:
     """Fetches the prod RTS model from CIPD."""
     try:
       install_dir = self.m.path.cleanup_dir / 'rts-model'
       instance_id = self._fetch_rts_model_cipd(
-        cipd_ref='prod',
+        cipd_ref=PROD_MODEL_REF,
         install_dir=install_dir,
         step_name='install RTS model',
       )
@@ -270,8 +517,30 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
         e,
         'Failed to install RTS model, falling back to all tests',
         self.m.step.active_result.presentation,
+        emit_prod_properties=emit_prod_properties,
       )
       return None
+
+  def _fetch_experimental_rts_model(
+    self,
+    cipd_ref: str,
+  ) -> tuple[Path | None, str | None, str | None]:
+    """Fetches an experimental RTS model ref from CIPD."""
+    try:
+      install_dir = self.m.path.cleanup_dir / 'rts-model-experiments' / cipd_ref
+      instance_id = self._fetch_rts_model_cipd(
+        cipd_ref=cipd_ref,
+        install_dir=install_dir,
+        step_name=f'install experimental RTS model ({cipd_ref})',
+      )
+      return install_dir, instance_id, None
+    except Exception as e:
+      self._record_experimental_rts_failure(
+        e,
+        f'Failed to install experimental RTS model ({cipd_ref})',
+        self.m.step.active_result.presentation,
+      )
+      return None, None, str(e)
 
   def evaluate_rts(
     self,
@@ -324,7 +593,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
 
   def isolate_filter_files(self, build_dir: Path, tests: list[Test]) -> None:
     """Adds generated RTS filter files to the corresponding isolate files."""
-    if not self._should_generate_filters(tests):
+    if not self._should_use_prod_filters(tests):
       return
 
     with self.m.step.nest(
@@ -386,7 +655,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     tests: list[Test],
   ) -> dict[str, dict[str, list[str]]]:
     """Constructs command line variants for the given targets."""
-    if not self._should_generate_filters(tests):
+    if not self._should_use_prod_filters(tests):
       return {}
 
     banned_suites = self._get_banned_suites()
