@@ -122,11 +122,8 @@ def RunSteps(api: DEPS):
   # Download pre-built 3pp static libseccomp for linux-amd64,
   # needed for siso-tap
   seccomp_dir = api.path.mkdtemp('libseccomp')
-  ensure_file = api.cipd.EnsureFile()
-  ensure_file.add_package(
-    'infra/3pp/static_libs/libseccomp/${platform}', 'latest'
-  )
-  api.cipd.ensure(seccomp_dir, ensure_file)
+  seccomp_ensure = build_dir / 'siso-tap' / 'libseccomp.ensure'
+  api.cipd.ensure(seccomp_dir, seccomp_ensure)
   base_env = {
     'KYTHE_ROOT_DIRECTORY': build_dir,
     'GOWORK': 'off',
@@ -234,6 +231,16 @@ def GenTests(api: TEST_DEPS):
       ),
     ),
     api.step_data('generate go kzip (siso)', retcode=1),
+    api.post_process(
+      StepCommandContains,
+      'ensure_installed (2)',
+      [
+        '-root',
+        '[CLEANUP]/libseccomp_tmp_1',
+        '-ensure-file',
+        '[CACHE]/builder/build/siso-tap/libseccomp.ensure',
+      ],
+    ),
     api.post_process(
       StepCommandContains,
       'ensure_installed (3)',
