@@ -74,7 +74,6 @@ def node_ci(c):
   c.gn_args.append('v8_array_buffer_view_internal_field_count=2')
   if c.HOST_PLATFORM != 'win':
     c.gn_args.append('use_sysroot=true')
-    c.gn_args.append('use_custom_libcxx=true')
     c.gn_args.append('icu_use_data_file=false')
 
 
