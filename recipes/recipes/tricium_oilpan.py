@@ -2,41 +2,21 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-from recipe_engine import post_process
-
 from dataclasses import dataclass
+import json as json_lib
 
+from recipe_engine import post_process
 from recipe_engine.recipe_api import RecipeScriptApi
 from recipe_engine.recipe_test_api import RecipeTestApi
 
-from RECIPE_MODULES.build import chromium, chromium_checkout
-from RECIPE_MODULES.depot_tools import gclient, gerrit, tryserver
-from RECIPE_MODULES.recipe_engine import (
-  buildbucket,
-  context,
-  file,
-  json,
-  path,
-  platform,
-  raw_io,
-  step,
-  tricium,
-)
+from RECIPE_MODULES.depot_tools import gerrit, tryserver
+from RECIPE_MODULES.recipe_engine import buildbucket, json, step, tricium
 
 
 @dataclass
 class DEPS(RecipeScriptApi):
   buildbucket: buildbucket.API
-  chromium: chromium.API
-  chromium_checkout: chromium_checkout.API
-  context: context.API
-  file: file.API
-  gclient: gclient.API
   gerrit: gerrit.API
-  json: json.API
-  path: path.API
-  platform: platform.API
-  raw_io: raw_io.API
   step: step.API
   tricium: tricium.API
   tryserver: tryserver.API
@@ -44,248 +24,166 @@ class DEPS(RecipeScriptApi):
 
 @dataclass
 class TEST_DEPS(RecipeTestApi):
-  chromium: chromium.TEST_API
-  chromium_checkout: chromium_checkout.TEST_API
-  file: file.TEST_API
+  buildbucket: buildbucket.TEST_API
+  gerrit: gerrit.TEST_API
   json: json.TEST_API
-  path: path.TEST_API
-  platform: platform.TEST_API
-  raw_io: raw_io.TEST_API
-  step: step.TEST_API
 
 
-class _ChangeDetails:
-  def __init__(self, api: DEPS):
-    changes = api.gerrit.get_changes(
-      'https://%s' % api.tryserver.gerrit_change.host,
-      query_params=[('change', str(api.tryserver.gerrit_change.change))],
-      o_params=[
-        'CURRENT_REVISION',
-        'ALL_COMMITS',
-        'DETAILED_LABELS',
-        'DETAILED_ACCOUNTS',
-      ],
-      limit=1,
-    )
-
-    if not changes:
-      raise api.step.InfraFailure(
-        'Error querying for CL details: host:%r change:%r; patchset:%r'
-        % (
-          api.tryserver.gerrit_change.host,
-          api.tryserver.gerrit_change.change,
-          api.tryserver.gerrit_change.patchset,
-        )
-      )
-
-    change = changes[0]
-
-    # Skip reverted CLs
-    self.should_skip_linting = change['subject'].startswith('Revert')
-
-    self.cc = []
-    if 'reviewers' in change:
-      if 'REVIEWER' in change['reviewers']:
-        for reviewer in change['reviewers']['REVIEWER']:
-          # Check 'email' here since some account does not have an email address
-          if 'email' in reviewer:
-            self.cc.append(reviewer['email'])
-      if 'CC' in change['reviewers']:
-        for reviewer in change['reviewers']['CC']:
-          # Check 'email' here since some account does not have an email address
-          if 'email' in reviewer:
-            self.cc.append(reviewer['email'])
+_OILPAN_EMAIL = 'oilpan-reviews@chromium.org'
+_SRC_FILE_SUFFIXES = ('.cc', '.cpp', '.cxx', '.c', '.h', '.hpp')
+_TARGET = 'UntracedMember'
+_MESSAGE = f'Please CC {_OILPAN_EMAIL} if you are adding new {_TARGET}.'
 
 
-def _RunUntracedMemberAnalyzer(api: DEPS, src_dir, affected):
-  with api.step.nest('untraced_member'):
-    target = 'UntracedMember'
-    for path in affected:
-      contents = api.file.read_text('read_file', path).splitlines()
-      for line, text in enumerate(contents):
-        pos = text.find(target)
-        if not pos == -1:
-          with api.step.nest('generate_tricium_comment'):
-            category = 'Oilpan'
-            oilpan_email = 'oilpan-reviews@chromium.org'
-            message = (
-              'Please CC {0} if you are adding new UntracedMember.'.format(
-                oilpan_email
-              )
-            )
-            src_dir = api.chromium_checkout.source_dir
-            relpath = api.path.relpath(path, start=src_dir)
-            api.tricium.add_comment(
-              category,
-              message,
-              relpath,
-              start_line=(line + 1),
-              end_line=(line + 1),
-              start_char=pos,
-              end_char=(pos + len(target)),
-            )
-          # Providing just one comment is enough to get author's attention.
-          return
+def _scan_files(
+  api: DEPS, host: str, change: str, patchset: str, affected: list[str]
+):
+  for path in affected:
+    contents = api.gerrit.get_file_content(
+      host, change, path, revision=patchset
+    ).splitlines()
+    for line, text in enumerate(contents, start=1):
+      pos = text.find(_TARGET)
+      if pos != -1:
+        with api.step.nest('generate_tricium_comment'):
+          api.tricium.add_comment(
+            'Oilpan',
+            _MESSAGE,
+            path,
+            start_line=line,
+            end_line=line,
+            start_char=pos,
+            end_char=pos + len(_TARGET),
+          )
+        # Providing just one comment is enough to get author's attention.
+        return
 
 
 def RunSteps(api: DEPS):
   assert api.tryserver.is_tryserver
-
   api.buildbucket.hide_current_build_in_gerrit()
 
-  change = _ChangeDetails(api)
-  if change.should_skip_linting:
+  cl = api.tryserver.gerrit_change
+  host, change_num, patchset = (
+    f'https://{cl.host}',
+    str(cl.change),
+    str(cl.patchset),
+  )
+
+  changes = api.gerrit.get_changes(
+    host,
+    query_params=[('change', change_num)],
+    o_params=['DETAILED_LABELS', 'DETAILED_ACCOUNTS'],
+    limit=1,
+  )
+  if not changes:
+    raise api.step.InfraFailure(
+      f'Error querying for CL details: {host} {change_num}/{patchset}'
+    )
+
+  change = changes[0]
+  if change['subject'].startswith('Revert'):
     return
 
-  oilpan_email = 'oilpan-reviews@chromium.org'
-  if oilpan_email in change.cc:
-    api.step.empty('already_in_cc', step_text='{oilpan_email} is already CCed')
+  reviewers = change.get('reviewers', {})
+  if any(
+    r.get('email') == _OILPAN_EMAIL
+    for role in ('REVIEWER', 'CC')
+    for r in reviewers.get(role, ())
+  ):
+    api.step.empty(
+      'already_in_cc', step_text=f'{_OILPAN_EMAIL} is already CCed'
+    )
     return
 
-  with api.chromium.chromium_layout():
-    api.gclient.set_config('chromium')
-    api.chromium.set_config('chromium')
+  revision_files = api.gerrit.get_revision_files(
+    host, change_num, revision=patchset
+  )
+  affected = sorted(
+    path
+    for path, info in revision_files.items()
+    if info.get('status') != 'D' and path.endswith(_SRC_FILE_SUFFIXES)
+  )
+  if not affected:
+    api.step.empty('no_cc_files_changed', step_text='No C/C++ files changed')
+    return
 
-    # Do not rebase the patch, so that the Tricium analyzer observes the correct
-    # line numbers. Otherwise, line numbers would be relative to origin/main,
-    # which may be synced to include changes subsequent to the actual patch.
-    api.chromium_checkout.ensure_checkout(gerrit_no_rebase_patch_ref=True)
-
-    src_dir = api.chromium_checkout.source_dir
-    with api.context(cwd=src_dir):
-      src_file_suffixes = {'.cc', '.cpp', '.cxx', '.c', '.h', '.hpp'}
-      affected = [
-        src_dir / f
-        for f in api.chromium_checkout.get_files_affected_by_patch()
-        if api.path.exists(src_dir / f)
-        and api.path.splitext(f)[1] in src_file_suffixes
-      ]
-      if not affected:
-        api.step.empty(
-          'no_cc_files_changed', step_text='No C/C++ files changed'
-        )
-        return
-
-      with api.step.nest('oilpan_analyzer'):
-        _RunUntracedMemberAnalyzer(api, src_dir, affected)
-
-      api.tricium.write_comments()
+  with api.step.nest('oilpan_analyzer'), api.step.nest('untraced_member'):
+    _scan_files(api, host, change_num, patchset, affected)
+  api.tricium.write_comments()
 
 
 def GenTests(api: TEST_DEPS):
 
-  def build_with_patch(
-    affected_files, cc, fake_file_content='', is_revert=False
+  def build(
+    files=None, cc=(), content=None, is_revert=False, change=456789, ps=1
   ):
-    subject = 'Revert foo' if is_revert else 'foo'
-    subject += '\nTriciumTest'
-    test_data = sum(
-      [
-        api.chromium.try_build(),
-        api.platform('linux', 64),
-        api.override_step_data(
-          'gerrit changes',
-          api.json.output(
-            [
-              {
-                'subject': subject,
-                'reviewers': {
-                  'REVIEWER': [
-                    {
-                      "_account_id": 1227909,
-                      'name': 'Yuki Yamada',
-                      'email': 'yukiy@chromium.org',
-                    }
-                  ],
-                  'CC': cc,
-                },
-              }
-            ]
-          ),
-        ),
-      ],
-      api.empty_test_data(),
+    data = api.buildbucket.try_build(
+      change_number=change, patch_set=ps
+    ) + api.override_step_data(
+      'gerrit changes',
+      api.json.output(
+        [
+          {
+            'subject': 'Revert foo' if is_revert else 'foo',
+            'reviewers': {
+              'REVIEWER': [{'email': 'reviewer@chromium.org'}],
+              'CC': list(cc),
+            },
+          }
+        ]
+      ),
+    )
+    if files is not None:
+      data += api.override_step_data(
+        'gerrit get revision files',
+        api.gerrit.get_revision_files_response_data(files),
+      )
+    if content is not None:
+      data += api.override_step_data(
+        'oilpan_analyzer.untraced_member.gerrit get file content',
+        api.gerrit.get_file_content_response_data(content),
+      )
+    return data
+
+  def no_analysis_test(name, *data, expected_step=None):
+    checks = [
+      api.post_process(
+        post_process.DoesNotRun, 'oilpan_analyzer.untraced_member'
+      ),
+    ]
+    if expected_step:
+      checks.append(api.post_process(post_process.StepSuccess, expected_step))
+    return api.test(
+      name, *data, *checks, api.post_process(post_process.DropExpectation)
     )
 
-    if affected_files:
-      test_data += api.path.exists(
-        *[
-          api.path.cache_dir.joinpath('builder', 'src', x)
-          for x in affected_files
-        ]
-      )
-      test_data += api.step_data(
-        'git diff to analyze patch',
-        api.raw_io.stream_output('\n'.join(affected_files)),
-      )
-
-    if fake_file_content:
-      test_data += api.step_data(
-        'oilpan_analyzer.untraced_member.read_file',
-        api.file.read_text(fake_file_content),
-      )
-
-    return test_data
-
-  yield api.test(
+  yield no_analysis_test(
     'infra_failure',
-    build_with_patch(affected_files=[], cc=[]),
+    build(),
     api.override_step_data('gerrit changes', api.json.output([])),
-    api.post_process(
-      post_process.DoesNotRun, 'oilpan_analyzer.untraced_member'
-    ),
     api.expect_status('INFRA_FAILURE'),
-    api.post_process(post_process.DropExpectation),
   )
-
-  yield api.test(
-    'skip_reverted_cl',
-    build_with_patch(affected_files=[], cc=[], is_revert=True),
-    api.post_process(
-      post_process.DoesNotRun, 'oilpan_analyzer.untraced_member'
-    ),
-    api.post_process(post_process.DropExpectation),
-  )
-
-  yield api.test(
+  yield no_analysis_test('skip_reverted_cl', build(is_revert=True))
+  yield no_analysis_test(
     'already_in_cc',
-    build_with_patch(
-      affected_files=[], cc=[{'email': 'oilpan-reviews@chromium.org'}]
-    ),
-    api.post_process(
-      post_process.DoesNotRun, 'oilpan_analyzer.untraced_member'
-    ),
-    api.post_process(post_process.StepSuccess, 'already_in_cc'),
-    api.post_process(post_process.DropExpectation),
+    build(cc=[{'email': _OILPAN_EMAIL}]),
+    expected_step='already_in_cc',
   )
 
-  yield api.test(
-    'no_files',
-    build_with_patch(affected_files=[], cc=[]),
-    api.post_process(
-      post_process.DoesNotRun, 'oilpan_analyzer.untraced_member'
-    ),
-    api.post_process(post_process.StepSuccess, 'no_cc_files_changed'),
-    api.post_process(post_process.DropExpectation),
-  )
-
-  yield api.test(
-    'no_cc_files',
-    build_with_patch(affected_files=['path/to/some/file.txt'], cc=[]),
-    api.post_process(
-      post_process.DoesNotRun, 'oilpan_analyzer.untraced_member'
-    ),
-    api.post_process(post_process.StepSuccess, 'no_cc_files_changed'),
-    api.post_process(post_process.DropExpectation),
-  )
+  for name, files in (
+    ('no_files', {}),
+    ('no_cc_files', {'path/to/file.txt': {'lines_inserted': 1}}),
+    ('delete_only_cc_file', {'path/to/deleted.cc': {'status': 'D'}}),
+  ):
+    yield no_analysis_test(
+      name, build(files=files), expected_step='no_cc_files_changed'
+    )
 
   yield api.test(
     'not_adding_untraced_member',
-    build_with_patch(
-      affected_files=['path/to/some/file.cc'],
-      cc=[],
-      fake_file_content='aaa\nbbb',
-    ),
+    build(files={'path/to/file.cc': {}}, content='aaa\nbbb'),
+    api.post_process(post_process.StatusSuccess),
     api.post_process(post_process.MustRun, 'oilpan_analyzer.untraced_member'),
     api.post_process(
       post_process.DoesNotRun,
@@ -294,16 +192,42 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
 
+  expected_comment = {
+    'comments': [
+      {
+        'category': 'Oilpan',
+        'endChar': 18,
+        'endLine': 3,
+        'message': _MESSAGE,
+        'path': 'add_untraced_member.cxx',
+        'startChar': 4,
+        'startLine': 3,
+      }
+    ]
+  }
   yield api.test(
     'adding_untraced_member_without_oilpan_reviews',
-    build_with_patch(
-      affected_files=['add_untraced_member.cc'],
-      cc=[],
-      fake_file_content='aaa\nbbb\nUntracedMember',
+    build(
+      files={'a_deleted.cc': {'status': 'D'}, 'add_untraced_member.cxx': {}},
+      content='aaa\nbbb\n    UntracedMember<Foo> foo_;',
+      change=456789,
+      ps=3,
+    ),
+    api.post_process(post_process.StatusSuccess),
+    api.post_process(
+      post_process.StepCommandContains,
+      'gerrit get revision files',
+      ['--path', 'changes/456789/revisions/3/files/'],
     ),
     api.post_process(
-      post_process.MustRun,
-      'oilpan_analyzer.untraced_member.generate_tricium_comment',
+      post_process.StepCommandContains,
+      'oilpan_analyzer.untraced_member.gerrit get file content',
+      ['--path', 'add_untraced_member.cxx', '--revision', '3'],
+    ),
+    api.post_process(
+      post_process.PropertyMatchesCallable,
+      'tricium',
+      lambda _, v: json_lib.loads(v) == expected_comment,
     ),
     api.post_process(post_process.DropExpectation),
   )
