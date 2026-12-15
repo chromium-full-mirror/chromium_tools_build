@@ -153,14 +153,16 @@ def fuchsia(c):
 def fuchsia_arm64(c):
   """Downloads terminal boot images for running ARM64 binaries on QEMU."""
 
-  c.solutions[0].custom_vars['checkout_fuchsia_boot_images'] = 'qemu.arm64'
+  c.solutions[0].custom_vars['checkout_fuchsia_boot_images'] = (
+    'terminal.qemu-arm64'
+  )
 
 
 @CONFIG_CTX(includes=['fuchsia'])
 def fuchsia_x64(c):
   """Downloads terminal boot images for running x64 binaries on QEMU."""
 
-  c.solutions[0].custom_vars['checkout_fuchsia_boot_images'] = 'qemu.x64'
+  c.solutions[0].custom_vars['checkout_fuchsia_boot_images'] = 'terminal.x64'
 
 
 @CONFIG_CTX(includes=['fuchsia'])
