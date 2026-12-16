@@ -57,6 +57,8 @@ def RunSteps(api: DEPS):
   cls = api.gerrit.get_changes(
     'https://chromium-review.googlesource.com',
     query_params=[
+      ('project', 'v8/v8'),
+      ('owner', api.v8.V8_CI_AUTOROLL_BUILDER),
       ('status', 'open'),
       ('hashtag', HASHTAG),
     ],
