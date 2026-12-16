@@ -2348,6 +2348,34 @@
   {
     "cmd": [
       "vpython3",
+      "RECIPE_MODULE[build::devtools]/resources/validate_no_symlinks.py",
+      "[CLEANUP]/tmp_tmp_2/4/karma-coverage"
+    ],
+    "env_prefixes": {
+      "PATH": [
+        "[CACHE]/builder/devtools-frontend/third_party"
+      ]
+    },
+    "luci_context": {
+      "realm": {
+        "name": "devtools:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "Pipeline Unit Tests (node).Run tests.Unit Tests (node).validate unit tests coverage data",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@3@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "vpython3",
       "-u",
       "RECIPE_MODULE[recipe_engine::file]/resources/fileutil.py",
       "--json-output",
@@ -2386,6 +2414,7 @@
       "--json-output",
       "/path/to/tmp/json",
       "copytree",
+      "--symlinks",
       "[CLEANUP]/tmp_tmp_2/4/karma-coverage",
       "[CACHE]/builder/devtools-frontend/karma-coverage"
     ],
@@ -2965,6 +2994,34 @@
   {
     "cmd": [
       "vpython3",
+      "RECIPE_MODULE[build::devtools]/resources/validate_no_symlinks.py",
+      "[CLEANUP]/tmp_tmp_1/0/karma-coverage"
+    ],
+    "env_prefixes": {
+      "PATH": [
+        "[CACHE]/builder/devtools-frontend/third_party"
+      ]
+    },
+    "luci_context": {
+      "realm": {
+        "name": "devtools:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "Pipeline Unit Tests.Run tests.Unit Tests.validate unit tests coverage data",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@3@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "vpython3",
       "-u",
       "RECIPE_MODULE[recipe_engine::file]/resources/fileutil.py",
       "--json-output",
@@ -3003,6 +3060,7 @@
       "--json-output",
       "/path/to/tmp/json",
       "copytree",
+      "--symlinks",
       "[CLEANUP]/tmp_tmp_1/0/karma-coverage",
       "[CACHE]/builder/devtools-frontend/karma-coverage"
     ],
@@ -3100,24 +3158,7 @@
     "name": "Coverage.Coverage summary",
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@1@@@",
-      "@@@STEP_TEXT@<br/>Lines: 11.11%<br/>Statements: 11.12%<br/>Functions: 11.13%<br/>Branches: 11.14%@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@{@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@  \"total\": {@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@    \"branches\": {@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@      \"pct\": 11.14@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@    },@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@    \"functions\": {@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@      \"pct\": 11.13@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@    },@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@    \"lines\": {@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@      \"pct\": 11.11@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@    },@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@    \"statements\": {@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@      \"pct\": 11.12@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@    }@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@  }@@@",
-      "@@@STEP_LOG_LINE@coverage-summary.json@}@@@",
-      "@@@STEP_LOG_END@coverage-summary.json@@@"
+      "@@@STEP_TEXT@<br/>Lines: 11.11%<br/>Statements: 11.12%<br/>Functions: 11.13%<br/>Branches: 11.14%@@@"
     ]
   },
   {

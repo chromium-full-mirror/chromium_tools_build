@@ -175,7 +175,7 @@ def publish_performance_benchmarks(api: DEPS, skip):
     return
   report_file = api.devtools.source_dir / 'perf-data/devtools-perf.json'
   front_end_results = api.file.read_json(
-    'Read performance data results', report_file
+    'Read performance data results', report_file, include_log=False
   )
   tmp_dir = api.path.mkdtemp('perf-results')
   results_file = tmp_dir / 'devtools-perf.json'
@@ -239,7 +239,9 @@ def publish_coverage_points(api: DEPS, skip):
         api.devtools.source_dir / 'karma-coverage/coverage-summary.json'
       )
 
-      summary = api.file.read_json('Coverage summary', report_file)
+      summary = api.file.read_json(
+        'Coverage summary', report_file, include_log=False
+      )
       totals = summary['total']
       api.step.active_result.presentation.step_text = "".join(
         [

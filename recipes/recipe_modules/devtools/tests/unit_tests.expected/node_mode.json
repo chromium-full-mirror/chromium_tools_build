@@ -609,6 +609,29 @@
   {
     "cmd": [
       "vpython3",
+      "RECIPE_MODULE[build::devtools]/resources/validate_no_symlinks.py",
+      "[CLEANUP]/tmp_tmp_1/0/karma-coverage"
+    ],
+    "luci_context": {
+      "realm": {
+        "name": "devtools:try"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "Unit Tests (node).validate unit tests coverage data",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "vpython3",
       "-u",
       "RECIPE_MODULE[recipe_engine::file]/resources/fileutil.py",
       "--json-output",
@@ -642,6 +665,7 @@
       "--json-output",
       "/path/to/tmp/json",
       "copytree",
+      "--symlinks",
       "[CLEANUP]/tmp_tmp_1/0/karma-coverage",
       "[CACHE]/builder/devtools-frontend/karma-coverage"
     ],

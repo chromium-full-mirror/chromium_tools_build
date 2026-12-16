@@ -374,3 +374,9 @@ class DevToolsAPI(recipe_api.RecipeApi):
       return self.m.v8.git_output(
         'diff', '--name-only', '--format=', '--diff-filter=d', '--cached'
       ).splitlines()
+
+  def validate_no_symlinks(self, name, directory):
+    self.m.step(
+      name,
+      ['vpython3', self.resource('validate_no_symlinks.py'), directory],
+    )
