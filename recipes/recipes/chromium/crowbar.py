@@ -49,7 +49,10 @@ PROPERTIES = crowbar_pb.CrowbarOptions
 
 # Git repos (including submodules) to find Crowbar packages.
 _REPOS = [
-  crowbar_pb.Repo(path='.'),
+  crowbar_pb.Repo(
+    path='.',
+    excludes=['third_party/blink'],
+  ),
 ]
 
 
@@ -80,6 +83,11 @@ def GenTests(api: TEST_DEPS):
     api.step_data(
       'build packages',
       api.step.sub_build(build_pb2.Build(status=common_pb.SUCCESS)),
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'Find Crowbar Packages',
+      [':(exclude)third_party/blink'],
     ),
     api.post_process(
       post_process.StepCommandContains, 'build packages', ['foo']
