@@ -13,7 +13,6 @@ from RECIPE_MODULES.build import (
   adb,
   builder_group,
   chromium,
-  test_utils,
 )
 from RECIPE_MODULES.depot_tools import (
   gsutil,
@@ -26,8 +25,6 @@ from RECIPE_MODULES.recipe_engine import (
   json,
   path,
   properties,
-  raw_io,
-  resultdb,
   step,
 )
 
@@ -45,10 +42,7 @@ class DEPS(RecipeScriptApi):
   json: json.API
   path: path.API
   properties: properties.API
-  raw_io: raw_io.API
-  resultdb: resultdb.API
   step: step.API
-  test_utils: test_utils.API
 
 
 from .api import AndroidApi as API  # noqa: E402

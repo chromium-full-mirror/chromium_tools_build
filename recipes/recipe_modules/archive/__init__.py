@@ -19,7 +19,6 @@ from RECIPE_MODULES.build import (  # noqa: E402
   tar,
 )
 from RECIPE_MODULES.depot_tools import (  # noqa: E402
-  depot_tools,
   gitiles,
   gsutil,
   tryserver,
@@ -34,7 +33,6 @@ from RECIPE_MODULES.recipe_engine import (  # noqa: E402
   json,
   path,
   platform,
-  properties,
   raw_io,
   runtime,
   service_account,
@@ -48,7 +46,6 @@ from RECIPE_MODULES.infra import zip as zip_module  # noqa: E402
 class DEPS(RecipeScriptApi):
   ssci: ssci.API
   chromium: chromium.API
-  depot_tools: depot_tools.API
   gitiles: gitiles.API
   gsutil: gsutil.API
   tryserver: tryserver.API
@@ -63,7 +60,6 @@ class DEPS(RecipeScriptApi):
   json: json.API
   path: path.API
   platform: platform.API
-  properties: properties.API
   raw_io: raw_io.API
   runtime: runtime.API
   service_account: service_account.API

@@ -75,10 +75,6 @@ BUILDERS = freeze(
     'json_results_file': {
       'json_results_file': 'json_results_file',
     },
-    'result_details': {
-      'result_details': True,
-      'store_tombstones': True,
-    },
     'disable_location_tester': {
       'disable_location': True,
     },
@@ -155,14 +151,6 @@ def RunSteps(api: DEPS):
   except api.step.StepFailure as f:
     failure = f
 
-  api.chromium_android.run_test_suite(
-    source_dir,
-    build_dir,
-    'unittests',
-    result_details=config.get('result_details'),
-    store_tombstones=config.get('store_tombstones'),
-  )
-
   api.chromium_android.logcat_dump(source_dir, build_dir)
   api.chromium_android.stack_tool_steps(source_dir)
 
@@ -233,13 +221,6 @@ def GenTests(api: TEST_DEPS):
   )
 
   yield api.test(
-    'tester_with_step_warning',
-    properties_for('tester'),
-    api.step_data('unittests', retcode=88),
-    api.expect_status('FAILURE'),
-  )
-
-  yield api.test(
     'handle_error_exit_code',
     properties_for('tester'),
     api.step_data('provision_devices', retcode=1),
@@ -264,12 +245,6 @@ def GenTests(api: TEST_DEPS):
     'tombstones_m53',
     properties_for('tester'),
     api.chromium.override_version(major=53),
-  )
-
-  yield api.test(
-    'upload_result_details_failures',
-    properties_for('result_details'),
-    api.override_step_data('unittests: generate result details', retcode=1),
   )
 
   yield api.test(

@@ -59,8 +59,6 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
 
-  yield from_config('gcc')
-
   yield from_config('trybot_flavor')
 
   yield api.test(

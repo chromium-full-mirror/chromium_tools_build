@@ -4,7 +4,6 @@
 /cloudtail_utils.py               recipes
 /crash_utils.py                   recipes
 /daemonizer.py                    recipes
-/extract_build.py                 recipes
 /ninja_log_utils.py               recipes
 /process_dumps.py                 recipes
 /results_dashboard.py             recipes
@@ -13,4 +12,3 @@
 /tee.py                           recipes
 /withxvfb.py                      recipes
 /xvfb.py                          recipes
-/zip_build.py                     recipes

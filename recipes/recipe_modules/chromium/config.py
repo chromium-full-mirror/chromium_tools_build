@@ -322,12 +322,6 @@ def clang(c):
 
 
 @config_ctx(group='compiler')
-def gcc(c):
-  c.gn_args.append('is_clang=false')
-  c.gyp_env.GYP_DEFINES['clang'] = 0  # Read by api.py.
-
-
-@config_ctx(group='compiler')
 def default_compiler(c):
   if c.TARGET_PLATFORM in ('mac', 'ios'):
     _clang_common(c)

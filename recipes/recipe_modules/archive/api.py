@@ -10,8 +10,6 @@ import os
 import typing
 import urllib.parse
 
-from . import manual_bisect_files
-
 from google.protobuf import json_format
 
 from PB.recipe_modules.build.archive.properties import (
@@ -42,8 +40,7 @@ ARGS_FILENAME = 'args.gn'
 
 
 class ArchiveApi(recipe_api.RecipeApi):
-  """Chromium specific module for zipping, uploading and downloading build
-  artifacts implemented as a wrapper around zip_build.py script.
+  """Chromium specific module for archiving and uploading build artifacts.
 
   If you need to upload or download build artifacts (or any other files) for
   something other than Chromium flavor, consider using 'zip' + 'gsutil' or
@@ -55,89 +52,6 @@ class ArchiveApi(recipe_api.RecipeApi):
 
     # This input property is populated by the global property $build/archive.
     self._default_config = props
-
-  def zip_and_upload_build(
-    self,
-    step_name,
-    target,
-    source_dir: Path,
-    *,
-    build_url=None,
-    build_revision=None,
-    package_dsym_files=False,
-    exclude_files=None,
-    exclude_perf_test_files=False,
-    update_properties=None,
-    store_by_hash=True,
-    platform=None,
-    **kwargs,
-  ):
-    """Returns a step invoking zip_build.py to zip up a Chromium build.
-    If build_url is specified, also uploads the build."""
-    args = [
-      '--target',
-      target,
-      '--gsutil-py-path',
-      self.m.depot_tools.gsutil_py_path,
-      '--staging-dir',
-      self.m.path.cache_dir / 'cs',
-      '--src-dir',
-      source_dir,
-    ]
-    if build_url:
-      args.extend(['--build-url', build_url])
-    if build_revision:
-      args.extend(['--build_revision', build_revision])
-    if package_dsym_files:
-      args.append('--package-dsym-files')
-    if exclude_files:
-      args.extend(['--exclude-files', exclude_files])
-    if exclude_perf_test_files and platform:
-      include_bisect_file_list = manual_bisect_files.CHROME_REQUIRED_FILES.get(
-        platform
-      )
-      include_bisect_strip_list = manual_bisect_files.CHROME_STRIP_LIST.get(
-        platform
-      )
-      include_bisect_whitelist = manual_bisect_files.CHROME_WHITELIST_FILES.get(
-        platform
-      )
-      if include_bisect_file_list:
-        inclusions = ','.join(include_bisect_file_list)
-        args.extend(['--include-files', inclusions])
-      if include_bisect_strip_list:
-        strip_files = ','.join(include_bisect_strip_list)
-        args.extend(['--strip-files', strip_files])
-      if include_bisect_whitelist:
-        args.extend(['--whitelist', include_bisect_whitelist])
-      args.extend(['--exclude-extra'])
-
-      # If update_properties is passed in and store_by_hash is False,
-      # we store it with commit position number instead of a hash
-      if update_properties and not store_by_hash:
-        commit_position = self._get_commit_position(update_properties, None)
-        _, cp_number = self.m.commit_position.parse(commit_position)
-        args.extend(['--build_revision', cp_number])
-
-    args.extend(['--json-urls', self.m.json.output()])
-
-    kwargs['step_test_data'] = lambda: self.test_api.m.json.output(
-      {
-        'storage_url': 'gs://zip_build.example.com/output.zip',
-        'zip_url': 'https://storage.cloud.google.com/zip_build.example.com/output.zip',
-      }
-    )
-    cmd = [
-      'python3',
-      self.repo_resource('recipes', 'zip_build.py'),
-    ] + args
-    result = self.m.step(step_name, cmd, infra_step=True, **kwargs)
-    urls = result.json.output
-    if 'storage_url' in urls:
-      result.presentation.links['download'] = urls['storage_url']
-    if 'zip_url' in urls:
-      result.presentation.properties['build_archive_url'] = urls['zip_url']
-    return result
 
   def _get_commit_position(self, update_properties, primary_project):
     """Returns the commit position of the project (or the specified primary
@@ -534,119 +448,6 @@ class ArchiveApi(recipe_api.RecipeApi):
         use_retry_wrapper=False,
       )
     self.m.file.remove(zip_file_name, zip_file)
-
-  def download_and_unzip_build(
-    self,
-    step_name,
-    target,
-    build_url,
-    source_dir: Path,
-    *,
-    build_revision=None,
-    build_archive_url=None,
-    **kwargs,
-  ):
-    """Returns a step invoking extract_build.py to download and unzip
-    a Chromium build."""
-    args = [
-      '--gsutil-py-path',
-      self.m.depot_tools.gsutil_py_path,
-      '--target',
-      target,
-      '--src-dir',
-      source_dir,
-    ]
-    if build_archive_url:
-      args.extend(['--build-archive-url', build_archive_url])
-    else:
-      args.extend(['--build-url', build_url])
-      if build_revision:
-        args.extend(['--build_revision', build_revision])
-
-    cmd = [
-      'python3',
-      self.repo_resource('recipes', 'extract_build.py'),
-    ] + args
-    self.m.step(step_name, cmd, infra_step=True, **kwargs)
-
-  # FIXME(machenbach): This is currently used by win64 builders as well, which
-  # have win32 in their archive names, which is confusing.
-  def legacy_platform_name(self):
-    """Replicates the behavior of PlatformName() in chromium_utils.py."""
-    if self.m.platform.is_win:
-      return 'win32'
-    return self.m.platform.name
-
-  def _legacy_url(self, is_download, gs_bucket_name, extra_url_components):
-    """Computes a build_url suitable for uploading a zipped Chromium
-    build to Google Storage.
-
-    The reason this is named 'legacy' is that there are a large number
-    of dependencies on the exact form of this URL. The combination of
-    zip_build.py, extract_build.py, bot_utils.py, and runtest.py
-    require that:
-
-    * The platform name be exactly one of 'win32', 'mac', or 'linux'
-    * The upload URL only name the directory on GS into which the
-      build goes (zip_build.py computes the name of the file)
-    * The download URL contain the unversioned name of the zip archive
-    * The revision on the builder and tester machines be exactly the
-      same
-
-    There were too many dependencies to tease apart initially, so this
-    function simply emulates the form of the URL computed by the
-    underlying scripts.
-
-    extra_url_components, if specified, should be a string without a
-    trailing '/' which is inserted in the middle of the URL.
-
-    The builder_name, or parent_buildername, is always automatically
-    inserted into the URL.
-
-    If build is running in experimental mode (see recipe_engine.runtime module),
-    then 'experimental/' is prepended to path inside bucket automatically. This
-    protects production builds from intererence from experimentation.
-    """
-
-    result = 'gs://' + gs_bucket_name
-    if self.m.runtime.is_experimental:
-      result += '/experimental'
-    if extra_url_components:
-      result += '/' + extra_url_components
-    if is_download:
-      result += (
-        '/'
-        + self.m.properties['parent_buildername']
-        + '/'
-        + 'full-build-'
-        + self.legacy_platform_name()
-        + '.zip'
-      )
-    else:
-      result += '/' + self.m.buildbucket.builder_name
-    return result
-
-  def legacy_upload_url(self, gs_bucket_name, extra_url_components=None):
-    """Returns a url suitable for uploading a Chromium build to Google
-    Storage.
-
-    extra_url_components, if specified, should be a string without a
-    trailing '/' which is inserted in the middle of the URL.
-
-    The builder_name, or parent_buildername, is always automatically
-    inserted into the URL."""
-    return self._legacy_url(False, gs_bucket_name, extra_url_components)
-
-  def legacy_download_url(self, gs_bucket_name, extra_url_components=None):
-    """Returns a url suitable for downloading a Chromium build from
-    Google Storage.
-
-    extra_url_components, if specified, should be a string without a
-    trailing '/' which is inserted in the middle of the URL.
-
-    The builder_name, or parent_buildername, is always automatically
-    inserted into the URL."""
-    return self._legacy_url(True, gs_bucket_name, extra_url_components)
 
   def _create_tar_archive_for_upload(
     self,

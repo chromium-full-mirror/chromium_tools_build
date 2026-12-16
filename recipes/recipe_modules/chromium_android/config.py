@@ -15,16 +15,12 @@ def BaseConfig(INTERNAL=False):
     results_bucket=Single(
       str, required=False, empty_val='chromium-result-details'
     ),
-    # Path to the test runner relative to the top level repo
-    test_runner=Single(str),
     use_devil_adb=Single(bool, required=False, empty_val=False),
     # TODO(crbug.com/708171): Remove this once everything has switched to
     # devil provisioning.
     use_devil_provision=Single(bool, required=False, empty_val=False),
     remove_system_packages=List(inner_type=str),
-    logcat_bucket=Single(
-      (str, type(None)), required=False, empty_val='chromium-android'
-    ),
+    logcat_bucket=Single((str, type(None)), required=False, empty_val=None),
   )
 
 
@@ -32,8 +28,8 @@ config_ctx = config_item_context(BaseConfig)
 
 
 @config_ctx(is_root=True)
-def base_config(c):
-  c.test_runner = 'build/android/test_runner.py'
+def base_config(_):
+  pass
 
 
 @config_ctx()

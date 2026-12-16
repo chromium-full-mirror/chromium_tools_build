@@ -63,6 +63,21 @@ class LibyuvApi(recipe_api.RecipeApi):
     else:
       yield
 
+  def _run_android_unittest(self, source_dir: Path, build_dir: Path):
+    with self.m.context(env=self.m.chromium.get_env(source_dir)):
+      with self.m.chromium_android.handle_exit_codes():
+        self.m.step(
+          'libyuv_unittest',
+          [
+            build_dir / 'bin/run_libyuv_unittest',
+            '--denylist-file',
+            self.m.chromium_android.denylist_file(source_dir),
+            '--verbose',
+            '--adb-path',
+            self.m.chromium_android.adb_path(source_dir),
+          ],
+        )
+
   def runtests(self, build_dir: Path):
     """Add a suite of test steps."""
     with self.m.context(cwd=self.m.chromium_checkout.checkout_dir):
@@ -77,12 +92,7 @@ class LibyuvApi(recipe_api.RecipeApi):
           defer(self.m.chromium_android.spawn_device_monitor, source_dir)
           defer(self.m.chromium_android.authorize_adb_devices, source_dir)
 
-          defer(
-            self.m.chromium_android.run_test_suite,
-            source_dir,
-            build_dir,
-            'libyuv_unittest',
-          )
+          defer(self._run_android_unittest, source_dir, build_dir)
           defer(self.m.chromium_android.shutdown_device_monitor)
           defer(self.m.chromium_android.logcat_dump, source_dir, build_dir)
           defer(

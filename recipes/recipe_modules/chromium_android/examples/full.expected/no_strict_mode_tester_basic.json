@@ -757,32 +757,6 @@
   },
   {
     "cmd": [
-      "[START_DIR]/src/out/de2f-no_strict_mode_/bin/run_unittests",
-      "--denylist-file",
-      "[START_DIR]/src/out/bad_devices.json",
-      "--verbose",
-      "--adb-path",
-      "[START_DIR]/src/third_party/android_sdk/public/platform-tools/adb"
-    ],
-    "env": {
-      "PATH": "[START_DIR]/src/third_party/android_sdk/public/platform-tools:[START_DIR]/src/build/android:<PATH>"
-    },
-    "luci_context": {
-      "realm": {
-        "name": "chromium:ci"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "unittests"
-  },
-  {
-    "cmd": [
       "vpython3",
       "RECIPE_REPO[build]/recipes/tee.py",
       "[START_DIR]/src/out/de2f-no_strict_mode_/full_log",

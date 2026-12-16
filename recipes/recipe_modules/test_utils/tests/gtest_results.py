@@ -64,3 +64,8 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(post_process.DropExpectation),
   )
+
+  yield api.test(
+    'empty',
+    api.post_process(post_process.DropExpectation),
+  )

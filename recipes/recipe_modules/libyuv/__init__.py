@@ -23,6 +23,7 @@ from RECIPE_MODULES.depot_tools import (
 from RECIPE_MODULES.recipe_engine import (
   context,
   defer,
+  step,
 )
 
 
@@ -38,6 +39,7 @@ class DEPS(RecipeScriptApi):
   tryserver: tryserver.API
   context: context.API
   defer: defer.API
+  step: step.API
 
 
 # TODO(phajdan.jr): provide coverage (http://crbug.com/693058).

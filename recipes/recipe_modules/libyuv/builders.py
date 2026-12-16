@@ -256,7 +256,7 @@ _CLIENT_LIBYUV_SPEC = {
   'Android Debug': LibYUVBuilderSpec.create(
     chromium_config='libyuv_android',
     gclient_config='libyuv_android',
-    android_config='libyuv',
+    android_config='base_config',
     chromium_config_kwargs={
       'BUILD_CONFIG': 'Debug',
       'TARGET_PLATFORM': 'android',
@@ -269,7 +269,7 @@ _CLIENT_LIBYUV_SPEC = {
   'Android Release': LibYUVBuilderSpec.create(
     chromium_config='libyuv_android',
     gclient_config='libyuv_android',
-    android_config='libyuv',
+    android_config='base_config',
     chromium_config_kwargs={
       'BUILD_CONFIG': 'Release',
       'TARGET_PLATFORM': 'android',
@@ -282,7 +282,7 @@ _CLIENT_LIBYUV_SPEC = {
   'Android ARM64 Debug': LibYUVBuilderSpec.create(
     chromium_config='libyuv_android',
     gclient_config='libyuv_android',
-    android_config='libyuv',
+    android_config='base_config',
     chromium_config_kwargs={
       'BUILD_CONFIG': 'Debug',
       'TARGET_PLATFORM': 'android',
@@ -295,7 +295,7 @@ _CLIENT_LIBYUV_SPEC = {
   'Android32 x86 Debug': LibYUVBuilderSpec.create(
     chromium_config='libyuv_android',
     gclient_config='libyuv_android',
-    android_config='libyuv',
+    android_config='base_config',
     chromium_config_kwargs={
       'BUILD_CONFIG': 'Debug',
       'TARGET_PLATFORM': 'android',
@@ -308,7 +308,7 @@ _CLIENT_LIBYUV_SPEC = {
   'Android64 x64 Debug': LibYUVBuilderSpec.create(
     chromium_config='libyuv_android',
     gclient_config='libyuv_android',
-    android_config='libyuv',
+    android_config='base_config',
     chromium_config_kwargs={
       'BUILD_CONFIG': 'Debug',
       'TARGET_PLATFORM': 'android',
@@ -516,7 +516,7 @@ _TRYSERVER_LIBYUV_SPEC = {
   'android': LibYUVBuilderSpec.create(
     chromium_config='libyuv',
     gclient_config='libyuv_android',
-    android_config='libyuv',
+    android_config='base_config',
     chromium_config_kwargs={
       'BUILD_CONFIG': 'Debug',
       'TARGET_PLATFORM': 'android',
@@ -529,7 +529,7 @@ _TRYSERVER_LIBYUV_SPEC = {
   'android_rel': LibYUVBuilderSpec.create(
     chromium_config='libyuv',
     gclient_config='libyuv_android',
-    android_config='libyuv',
+    android_config='base_config',
     chromium_config_kwargs={
       'BUILD_CONFIG': 'Release',
       'TARGET_PLATFORM': 'android',
@@ -542,7 +542,7 @@ _TRYSERVER_LIBYUV_SPEC = {
   'android_arm64': LibYUVBuilderSpec.create(
     chromium_config='libyuv',
     gclient_config='libyuv_android',
-    android_config='libyuv',
+    android_config='base_config',
     chromium_config_kwargs={
       'BUILD_CONFIG': 'Debug',
       'TARGET_PLATFORM': 'android',
@@ -555,7 +555,7 @@ _TRYSERVER_LIBYUV_SPEC = {
   'android_x86': LibYUVBuilderSpec.create(
     chromium_config='libyuv_android',
     gclient_config='libyuv_android',
-    android_config='libyuv',
+    android_config='base_config',
     chromium_config_kwargs={
       'BUILD_CONFIG': 'Debug',
       'TARGET_PLATFORM': 'android',
@@ -568,7 +568,7 @@ _TRYSERVER_LIBYUV_SPEC = {
   'android_x64': LibYUVBuilderSpec.create(
     chromium_config='libyuv_android',
     gclient_config='libyuv_android',
-    android_config='libyuv',
+    android_config='base_config',
     chromium_config_kwargs={
       'BUILD_CONFIG': 'Debug',
       'TARGET_PLATFORM': 'android',

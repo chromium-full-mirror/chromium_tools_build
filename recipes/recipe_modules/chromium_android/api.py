@@ -13,8 +13,6 @@ from recipe_engine.config_types import Path
 
 from RECIPE_MODULES.depot_tools import bot_update
 
-_RESULT_DETAILS_LINK = 'result_details (logcats, flakiness links)'
-
 
 class AndroidApi(recipe_api.RecipeApi):
   def __init__(self, **kwargs):
@@ -461,55 +459,6 @@ class AndroidApi(recipe_api.RecipeApi):
       with self.handle_exit_codes():
         return self.m.step('provision_devices', cmd, infra_step=True, **kwargs)
 
-  def create_result_details(
-    self,
-    source_dir: Path,
-    step_name,
-    json_results_file,
-  ):
-    try:
-      cmd = [
-        'vpython3',
-        (
-          source_dir
-          / 'build/android/pylib/results/presentation/test_results_presentation.py'
-        ),
-        '--json-file',
-        json_results_file,
-        '--test-name',
-        step_name,
-        '--builder-name',
-        self.m.buildbucket.builder_name,
-        '--build-number',
-        self.m.buildbucket.build.number,
-        '--cs-base-url',
-        self.c.cs_base_url,
-        '--bucket',
-        self.c.results_bucket,
-      ]
-      result_details = self.m.step(
-        '%s: generate result details' % step_name,
-        cmd,
-        stdout=self.m.raw_io.output_text(),
-        step_test_data=(
-          lambda: self.m.raw_io.test_api.stream_output_text(
-            'Result Details: https://storage.cloud.google.com/'
-            'chromium-result-details'
-          )
-        ),
-      )
-      # Stdout is in the format of 'Result Details: <link>'.
-      lines = result_details.stdout.strip()
-      prefix = 'Result Details: '
-      return (
-        lines.splitlines()[0][len(prefix) :] if lines.startswith(prefix) else ''
-      )
-    except self.m.step.StepFailure:
-      return (
-        'https://storage.googleapis.com/chromium-result-details/'
-        'UploadQuietFailure.txt'
-      )
-
   def logcat_dump(self, source_dir: Path, build_dir: Path):
     if self.c.logcat_bucket:
       log_path = build_dir / 'full_log'
@@ -709,62 +658,6 @@ class AndroidApi(recipe_api.RecipeApi):
         breakpad_binaries.append(binary_dir / 'libwebviewchromium.so')
       self.stackwalker(source_dir=source_dir, binary_paths=breakpad_binaries)
 
-  def run_test_suite(
-    self,
-    source_dir: Path,
-    build_dir: Path,
-    suite,
-    *,
-    verbose=True,
-    result_details=False,
-    store_tombstones=False,
-    name=None,
-    json_results_file=None,
-    shard_timeout=None,
-    args=None,
-    **kwargs,
-  ):
-    args = args or []
-    args.extend(['--denylist-file', self.denylist_file(source_dir)])
-    if verbose:
-      args.append('--verbose')
-    if result_details and not json_results_file:
-      json_results_file = self.m.test_utils.gtest_results(add_json_log=False)
-    if json_results_file:
-      args.extend(['--json-results-file', json_results_file])
-    if store_tombstones:
-      args.append('--store-tombstones')
-    # TODO(agrieve): Remove once no more tests pass shard_timeout (contained in
-    #     wrapper scripts).
-    if shard_timeout:
-      args.extend(['-t', str(shard_timeout)])
-    step_name = name or str(suite)
-    try:
-      with self.m.context(env=self.m.chromium.get_env(source_dir)):
-        self.test_runner(
-          source_dir,
-          build_dir,
-          step_name,
-          args=args,
-          wrapper_script_suite_name=suite,
-          **kwargs,
-        )
-    finally:
-      result_step = self.m.step.active_result
-      if result_details:
-        if hasattr(result_step, 'test_utils') and hasattr(
-          result_step.test_utils, 'gtest_results'
-        ):
-          json_results = self.m.json.input(
-            result_step.test_utils.gtest_results.raw
-          )
-          details_link = self.create_result_details(
-            source_dir, step_name, json_results
-          )
-          self.m.step.active_result.presentation.links[_RESULT_DETAILS_LINK] = (
-            details_link
-          )
-
   @contextlib.contextmanager
   def handle_exit_codes(self):
     """Handles exit codes emitted by the test runner and other scripts."""
@@ -787,42 +680,3 @@ class AndroidApi(recipe_api.RecipeApi):
       if f.result.retcode == EXIT_CODES['error']:
         f.result.presentation.status = self.m.step.FAILURE
       raise
-
-  def test_runner(
-    self,
-    source_dir: Path,
-    build_dir: Path,
-    step_name,
-    *,
-    args=None,
-    wrapper_script_suite_name,
-    pass_adb_path=True,
-    # TODO(crbug.com/1108016): Once resultdb is enabled globally,
-    # makes resultdb as a required param.
-    resultdb=None,
-    **kwargs,
-  ):
-    """Wrapper for the python testrunner script.
-
-    Args:
-      step_name: Name of the step.
-      args: Testrunner arguments.
-      wrapper_script_suite_name: Name of wrapper_script_suite
-      pass_adb_path: If True, pass the adb path with --adb-path.
-      resultdb: None or chromium_tests.steps.ResultDB instance. If set with
-        True in resultdb.enable, the test will be executed with ResultSink.
-    """
-    if not args:  # pragma: no cover
-      args = []
-    if pass_adb_path:
-      args.extend(['--adb-path', self.adb_path(source_dir)])
-    with self.handle_exit_codes():
-      script = source_dir / self.c.test_runner
-      env = {}
-      script = build_dir / f'bin/run_{wrapper_script_suite_name}'
-
-      with self.m.context(env=env):
-        cmd = [script] + args
-        if resultdb and resultdb.enable:
-          cmd = resultdb.wrap(self.m, cmd, step_name=step_name)
-        return self.m.step(step_name, cmd, **kwargs)
