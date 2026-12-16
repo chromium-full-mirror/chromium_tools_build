@@ -298,14 +298,9 @@ class ChromiumCompilatorApi(recipe_api.RecipeApi):
       )
 
       # Include generated RTS filter files to be transferred to Orchestrator
-      filter_file_dir = self.m.chromium_rts.filter_file_dir(build_dir)
-      if self.m.path.exists(filter_file_dir):
-        filter_files = self.m.file.glob_paths(
-          'find generated RTS filter files',
-          filter_file_dir,
-          '*.filter',
-        )
-        dep_paths.update(str(p) for p in filter_files)
+      dep_paths.update(
+        str(p) for p in self.m.chromium_rts.find_filter_files(build_dir)
+      )
 
       dep_paths = sorted(dep_paths)
 

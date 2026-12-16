@@ -48,10 +48,10 @@ class TEST_DEPS(RecipeTestApi):
   raw_io: raw_io.TEST_API
 
 
-def _assert_experimental_failure_keys(check, step_odict, expected_keys):
+def _assert_experimental_filter_error_keys(check, step_odict, expected_keys):
   props = post_process.GetBuildProperties(step_odict)
-  if check('rts_experimental_failures' in props):
-    check(set(props['rts_experimental_failures']) == expected_keys)
+  if check('rts_experimental_filter_errors' in props):
+    check(set(props['rts_experimental_filter_errors']) == expected_keys)
 
 
 def RunSteps(api: DEPS):
@@ -94,6 +94,12 @@ def RunSteps(api: DEPS):
       for d in api.chromium_rts.get_filter_file_dirs(api.path.cleanup_dir)
     ]
     assert actual_dirs == list(expected_filter_dirs), actual_dirs
+  expected_filter_files = api.properties.get('expected_filter_files')
+  if expected_filter_files is not None:
+    actual_files = [
+      str(f) for f in api.chromium_rts.find_filter_files(api.path.cleanup_dir)
+    ]
+    assert actual_files == list(expected_filter_files), actual_files
   mock_test = MockTestSpec.create(
     name='blink_web_tests',
     runs_on_swarming=True,
@@ -679,13 +685,13 @@ def GenTests(api: TEST_DEPS):
       post_process.StepCommandContains,
       'generate experimental chromium-rts filter files.'
       'install experimental RTS model (exp_a)',
-      ['chromium/rts/model/linux-amd64 exp_a'],
+      ['chromium/rts/experimental/linux-amd64 exp_a'],
     ),
     api.post_process(
       post_process.StepCommandContains,
       'generate experimental chromium-rts filter files.'
       'install experimental RTS model (exp_b)',
-      ['chromium/rts/model/linux-amd64 exp_b'],
+      ['chromium/rts/experimental/linux-amd64 exp_b'],
     ),
     api.post_process(
       post_process.PropertyEquals,
@@ -733,7 +739,7 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(post_process.PropertiesDoNotContain, 'rts_failed'),
     api.post_process(
-      post_process.PropertiesDoNotContain, 'rts_experimental_failures'
+      post_process.PropertiesDoNotContain, 'rts_experimental_filter_errors'
     ),
     api.post_process(post_process.StatusSuccess),
     api.post_process(post_process.DropExpectation),
@@ -891,7 +897,7 @@ def GenTests(api: TEST_DEPS):
       'rts_experimental_model_versions',
       {'exp_b': 'resolved-instance_id-of-exp_b-----------'},
     ),
-    api.post_process(_assert_experimental_failure_keys, {'exp_a'}),
+    api.post_process(_assert_experimental_filter_error_keys, {'exp_a'}),
     api.post_process(post_process.PropertiesDoNotContain, 'rts_failed'),
     api.post_process(post_process.StatusSuccess),
     api.post_process(post_process.DropExpectation),
@@ -952,7 +958,7 @@ def GenTests(api: TEST_DEPS):
         'exp_b': 'resolved-instance_id-of-exp_b-----------',
       },
     ),
-    api.post_process(_assert_experimental_failure_keys, {'exp_a'}),
+    api.post_process(_assert_experimental_filter_error_keys, {'exp_a'}),
     api.post_process(post_process.PropertiesDoNotContain, 'rts_failed'),
     api.post_process(post_process.StatusSuccess),
     api.post_process(post_process.DropExpectation),
@@ -989,7 +995,7 @@ def GenTests(api: TEST_DEPS):
       post_process.StepSuccess,
       'generate experimental chromium-rts filter files.select (exp_b)',
     ),
-    api.post_process(_assert_experimental_failure_keys, {'exp_a'}),
+    api.post_process(_assert_experimental_filter_error_keys, {'exp_a'}),
     api.post_process(post_process.PropertiesDoNotContain, 'rts_failed'),
     api.post_process(post_process.StatusSuccess),
     api.post_process(post_process.DropExpectation),
@@ -1134,7 +1140,7 @@ def GenTests(api: TEST_DEPS):
       ),
       api.post_process(
         post_process.PropertiesDoNotContain,
-        'rts_experimental_failures',
+        'rts_experimental_filter_errors',
       ),
       api.post_process(post_process.StatusSuccess),
       api.post_process(post_process.DropExpectation),
@@ -1170,7 +1176,7 @@ def GenTests(api: TEST_DEPS):
       post_process.PropertiesDoNotContain, 'rts_experimental_model_versions'
     ),
     api.post_process(
-      post_process.PropertiesDoNotContain, 'rts_experimental_failures'
+      post_process.PropertiesDoNotContain, 'rts_experimental_filter_errors'
     ),
     api.post_process(
       post_process.DoesNotRun, 'add RTS filter files to isolates'
@@ -1204,6 +1210,97 @@ def GenTests(api: TEST_DEPS):
       'generate experimental chromium-rts filter files',
     ),
     api.post_process(post_process.PropertiesDoNotContain, 'rts_failed'),
+    api.post_process(post_process.StatusSuccess),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'rts_experimental_filter_errors_preserved_across_gen_and_glob',
+    api.chromium.try_build(
+      builder='linux-rel',
+      experiments=['chromium_rts.experimental_model'],
+    ),
+    api.properties(
+      expected_filter_files=[
+        '[CLEANUP]/gen/rts/blink_web_tests.filter',
+        '[CLEANUP]/gen/rts_experiments/exp_ok/blink_web_tests.filter',
+      ],
+    ),
+    api.step_data(
+      'read rts_experimental_models.json',
+      api.file.read_json(['exp_gen_fail', 'exp_glob_fail', 'exp_ok']),
+    ),
+    api.step_data(
+      'generate experimental chromium-rts filter files.select (exp_gen_fail)',
+      retcode=1,
+    ),
+    api.path.exists(
+      api.path.cleanup_dir / 'gen' / 'rts',
+      api.path.cleanup_dir / 'gen' / 'rts_experiments' / 'exp_glob_fail',
+      api.path.cleanup_dir / 'gen' / 'rts_experiments' / 'exp_ok',
+    ),
+    api.step_data(
+      'find generated RTS filter files',
+      api.file.glob_paths(['blink_web_tests.filter']),
+    ),
+    api.step_data(
+      'find generated experimental RTS filter files.find (exp_ok)',
+      api.file.glob_paths(['blink_web_tests.filter']),
+    ),
+    api.override_step_data(
+      'find generated experimental RTS filter files.find (exp_glob_fail)',
+      api.file.errno('EACCES'),
+    ),
+    api.post_process(
+      post_process.StepFailure,
+      'generate experimental chromium-rts filter files.select (exp_gen_fail)',
+    ),
+    api.post_process(
+      post_process.StepSuccess,
+      'find generated experimental RTS filter files',
+    ),
+    api.post_process(
+      post_process.StepFailure,
+      'find generated experimental RTS filter files.find (exp_glob_fail)',
+    ),
+    api.post_process(
+      post_process.StepSuccess,
+      'find generated experimental RTS filter files.find (exp_ok)',
+    ),
+    api.post_process(
+      _assert_experimental_filter_error_keys, {'exp_gen_fail', 'exp_glob_fail'}
+    ),
+    api.post_process(post_process.PropertiesDoNotContain, 'rts_failed'),
+    api.post_process(post_process.StatusSuccess),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'rts_experimental_find_filter_files_skips_missing_dir',
+    api.chromium.try_build(
+      builder='linux-rel',
+      experiments=['chromium_rts.experimental_model'],
+    ),
+    api.properties(
+      expected_filter_files=['[CLEANUP]/gen/rts/blink_web_tests.filter'],
+    ),
+    api.step_data(
+      'read rts_experimental_models.json',
+      api.file.read_json(['exp_missing']),
+    ),
+    api.path.exists(api.path.cleanup_dir / 'gen' / 'rts'),
+    api.step_data(
+      'find generated RTS filter files',
+      api.file.glob_paths(['blink_web_tests.filter']),
+    ),
+    api.post_process(
+      post_process.StepSuccess,
+      'find generated experimental RTS filter files',
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'find generated experimental RTS filter files.find (exp_missing)',
+    ),
     api.post_process(post_process.StatusSuccess),
     api.post_process(post_process.DropExpectation),
   )

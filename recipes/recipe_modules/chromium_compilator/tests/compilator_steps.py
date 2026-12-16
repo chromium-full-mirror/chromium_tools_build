@@ -207,6 +207,34 @@ def GenTests(api: TEST_DEPS):
       .assemble()
     )
 
+  comp_build_dir = api.path.checkout_dir / 'out' / '666d-fake-compilator'
+
+  def rts_compilator_test_data(experiments, test_targets=None):
+    return (
+      api.chromium.try_build(
+        builder_group='fake-try-group',
+        builder='fake-compilator',
+        revision='deadbeef',
+        experiments=experiments,
+      )
+      + api.platform.name('linux')
+      + ctbc_properties()
+      + api.properties(
+        InputProperties(
+          orchestrator=InputProperties.Orchestrator(
+            builder_name='fake-orchestrator', builder_group='fake-try-group'
+          ),
+          test_targets=test_targets or [],
+        )
+      )
+      + override_test_spec()
+    )
+
+  def assert_experimental_filter_error_keys(check, step_odict, expected_keys):
+    props = post_process.GetBuildProperties(step_odict)
+    if check('rts_experimental_filter_errors' in props):
+      check(set(props['rts_experimental_filter_errors']) == expected_keys)
+
   def basic_assert_workplan(assert_, workplan: WorkPlan):
     analyze_check_id = f'{chromium_tests.BUILD_CHECK_ID} analyze'
     check_ids = set(c.identifier.id for c in workplan.checks)
@@ -957,6 +985,342 @@ def GenTests(api: TEST_DEPS):
           'gen/rts/browser_tests.filter'
         ),
       ],
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'compilator_rts_experimental_archiving',
+    rts_compilator_test_data(['chromium_rts.experimental_model']),
+    api.step_data(
+      'read rts_experimental_models.json',
+      api.file.read_json(['exp_a', 'exp_missing']),
+    ),
+    api.path.exists(
+      comp_build_dir / 'browser_tests',
+      comp_build_dir / 'gen' / 'rts',
+      comp_build_dir / 'gen' / 'rts_experiments' / 'exp_a',
+    ),
+    api.step_data(
+      'archive src-side dep paths.find generated RTS filter files',
+      api.file.glob_paths(['browser_tests.filter']),
+    ),
+    api.step_data(
+      'archive src-side dep paths.'
+      'find generated experimental RTS filter files.find (exp_a)',
+      api.file.glob_paths(['browser_tests.filter']),
+    ),
+    api.post_process(
+      post_process.StepCommandDoesNotContain,
+      'generate chromium-rts filter files',
+      ['-gen-inverse'],
+    ),
+    api.post_process(
+      post_process.DoesNotRun, 'add RTS filter files to isolates'
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'generate experimental chromium-rts filter files.select (exp_a)',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'archive src-side dep paths.'
+      'find generated experimental RTS filter files.find (exp_a)',
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'archive src-side dep paths.'
+      'find generated experimental RTS filter files.find (exp_missing)',
+    ),
+    api.post_process(
+      post_process.LogContains,
+      'archive src-side dep paths',
+      'dep paths',
+      [
+        (
+          '[CACHE]/builder/src/out/666d-fake-compilator/'
+          'gen/rts/browser_tests.filter'
+        ),
+        (
+          '[CACHE]/builder/src/out/666d-fake-compilator/'
+          'gen/rts_experiments/exp_a/browser_tests.filter'
+        ),
+      ],
+    ),
+    api.post_process(
+      post_process.LogDoesNotContain,
+      'archive src-side dep paths',
+      'dep paths',
+      ['gen/rts_experiments/exp_missing'],
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'compilator_rts_prod_and_experimental_archiving',
+    rts_compilator_test_data(
+      [
+        'chromium_rts.filter_file_analysis',
+        'chromium_rts.experimental_model',
+      ]
+    ),
+    api.step_data(
+      'read rts_experimental_models.json',
+      api.file.read_json(['exp_a']),
+    ),
+    api.path.exists(
+      comp_build_dir / 'browser_tests',
+      comp_build_dir / 'browser_tests.isolate',
+      comp_build_dir / 'gen' / 'rts',
+      comp_build_dir / 'gen' / 'rts' / 'browser_tests.filter',
+      comp_build_dir / 'gen' / 'rts' / 'browser_tests_inverted.filter',
+      comp_build_dir / 'gen' / 'rts_experiments' / 'exp_a',
+    ),
+    api.override_step_data(
+      'add RTS filter files to isolates.'
+      'Read [CACHE]/builder/src/out/666d-fake-compilator/browser_tests.isolate',
+      api.file.read_json({'variables': {'files': []}}),
+    ),
+    api.step_data(
+      'archive src-side dep paths.find generated RTS filter files',
+      api.file.glob_paths(
+        ['browser_tests.filter', 'browser_tests_inverted.filter']
+      ),
+    ),
+    api.step_data(
+      'archive src-side dep paths.'
+      'find generated experimental RTS filter files.find (exp_a)',
+      api.file.glob_paths(['browser_tests.filter']),
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'generate chromium-rts filter files',
+      ['-gen-inverse'],
+    ),
+    api.post_process(
+      post_process.StepCommandDoesNotContain,
+      'generate experimental chromium-rts filter files.select (exp_a)',
+      ['-gen-inverse'],
+    ),
+    api.post_process(
+      post_process.StepSuccess, 'add RTS filter files to isolates'
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'add RTS filter files to isolates.missing isolate files',
+    ),
+    api.post_process(
+      post_process.LogContains,
+      'archive src-side dep paths',
+      'dep paths',
+      [
+        (
+          '[CACHE]/builder/src/out/666d-fake-compilator/'
+          'gen/rts/browser_tests.filter'
+        ),
+        (
+          '[CACHE]/builder/src/out/666d-fake-compilator/'
+          'gen/rts/browser_tests_inverted.filter'
+        ),
+        (
+          '[CACHE]/builder/src/out/666d-fake-compilator/'
+          'gen/rts_experiments/exp_a/browser_tests.filter'
+        ),
+      ],
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'compilator_rts_experimental_prod_failure_skips_archiving',
+    rts_compilator_test_data(['chromium_rts.experimental_model']),
+    api.step_data(
+      'read rts_experimental_models.json',
+      api.file.read_json(['exp_a']),
+    ),
+    api.step_data('generate chromium-rts filter files', retcode=1),
+    api.path.exists(
+      comp_build_dir / 'browser_tests',
+      comp_build_dir / 'gen' / 'rts_experiments' / 'exp_a',
+    ),
+    api.post_process(
+      post_process.StepFailure, 'generate chromium-rts filter files'
+    ),
+    api.post_process(
+      post_process.StepSuccess,
+      'generate experimental chromium-rts filter files.select (exp_a)',
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'archive src-side dep paths.find generated experimental RTS filter files',
+    ),
+    api.post_process(
+      post_process.LogDoesNotContain,
+      'archive src-side dep paths',
+      'dep paths',
+      ['gen/rts_experiments/exp_a'],
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'compilator_rts_experimental_failure_skips_stale_dir',
+    rts_compilator_test_data(['chromium_rts.experimental_model']),
+    api.step_data(
+      'read rts_experimental_models.json',
+      api.file.read_json(['exp_a', 'exp_failed']),
+    ),
+    api.step_data(
+      'generate experimental chromium-rts filter files.select (exp_failed)',
+      retcode=1,
+    ),
+    api.path.exists(
+      comp_build_dir / 'browser_tests',
+      comp_build_dir / 'gen' / 'rts',
+      comp_build_dir / 'gen' / 'rts_experiments' / 'exp_a',
+      comp_build_dir / 'gen' / 'rts_experiments' / 'exp_failed',
+    ),
+    api.step_data(
+      'archive src-side dep paths.find generated RTS filter files',
+      api.file.glob_paths(['browser_tests.filter']),
+    ),
+    api.step_data(
+      'archive src-side dep paths.'
+      'find generated experimental RTS filter files.find (exp_a)',
+      api.file.glob_paths(['browser_tests.filter']),
+    ),
+    api.post_process(
+      post_process.StepSuccess,
+      'generate experimental chromium-rts filter files.select (exp_a)',
+    ),
+    api.post_process(
+      post_process.StepFailure,
+      'generate experimental chromium-rts filter files.select (exp_failed)',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'archive src-side dep paths.'
+      'find generated experimental RTS filter files.find (exp_a)',
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'archive src-side dep paths.'
+      'find generated experimental RTS filter files.find (exp_failed)',
+    ),
+    api.post_process(
+      post_process.LogContains,
+      'archive src-side dep paths',
+      'dep paths',
+      [
+        (
+          '[CACHE]/builder/src/out/666d-fake-compilator/'
+          'gen/rts_experiments/exp_a/browser_tests.filter'
+        ),
+      ],
+    ),
+    api.post_process(
+      post_process.LogDoesNotContain,
+      'archive src-side dep paths',
+      'dep paths',
+      ['gen/rts_experiments/exp_failed'],
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'compilator_rts_experimental_glob_failure_isolated',
+    rts_compilator_test_data(['chromium_rts.experimental_model']),
+    api.step_data(
+      'read rts_experimental_models.json',
+      api.file.read_json(['exp_a', 'exp_glob_err']),
+    ),
+    api.path.exists(
+      comp_build_dir / 'browser_tests',
+      comp_build_dir / 'gen' / 'rts',
+      comp_build_dir / 'gen' / 'rts_experiments' / 'exp_a',
+      comp_build_dir / 'gen' / 'rts_experiments' / 'exp_glob_err',
+    ),
+    api.step_data(
+      'archive src-side dep paths.find generated RTS filter files',
+      api.file.glob_paths(['browser_tests.filter']),
+    ),
+    api.step_data(
+      'archive src-side dep paths.'
+      'find generated experimental RTS filter files.find (exp_a)',
+      api.file.glob_paths(['browser_tests.filter']),
+    ),
+    api.override_step_data(
+      'archive src-side dep paths.'
+      'find generated experimental RTS filter files.find (exp_glob_err)',
+      api.file.errno('EACCES'),
+    ),
+    api.post_process(post_process.StepSuccess, 'archive src-side dep paths'),
+    api.post_process(
+      post_process.StepSuccess,
+      'archive src-side dep paths.find generated experimental RTS filter files',
+    ),
+    api.post_process(
+      post_process.StepSuccess,
+      'archive src-side dep paths.'
+      'find generated experimental RTS filter files.find (exp_a)',
+    ),
+    api.post_process(
+      post_process.StepFailure,
+      'archive src-side dep paths.'
+      'find generated experimental RTS filter files.find (exp_glob_err)',
+    ),
+    api.post_process(
+      post_process.LogContains,
+      'archive src-side dep paths',
+      'dep paths',
+      [
+        (
+          '[CACHE]/builder/src/out/666d-fake-compilator/'
+          'gen/rts/browser_tests.filter'
+        ),
+        (
+          '[CACHE]/builder/src/out/666d-fake-compilator/'
+          'gen/rts_experiments/exp_a/browser_tests.filter'
+        ),
+      ],
+    ),
+    api.post_process(
+      post_process.LogDoesNotContain,
+      'archive src-side dep paths',
+      'dep paths',
+      ['gen/rts_experiments/exp_glob_err'],
+    ),
+    api.post_process(assert_experimental_filter_error_keys, {'exp_glob_err'}),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'compilator_rts_experimental_without_patch_no_extra_steps',
+    rts_compilator_test_data(
+      ['chromium_rts.experimental_model'], test_targets=['browser_tests']
+    ),
+    api.path.exists(
+      comp_build_dir / 'gen' / 'rts_experiments' / 'exp_a',
+    ),
+    api.post_process(
+      post_process.DoesNotRun, 'read rts_experimental_models.json'
+    ),
+    api.post_process(
+      post_process.DoesNotRun, 'generate chromium-rts filter files'
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'generate experimental chromium-rts filter files',
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'archive src-side dep paths.find generated experimental RTS filter files',
+    ),
+    api.post_process(
+      post_process.LogDoesNotContain,
+      'archive src-side dep paths',
+      'dep paths',
+      ['gen/rts_experiments/exp_a'],
     ),
     api.post_process(post_process.DropExpectation),
   )

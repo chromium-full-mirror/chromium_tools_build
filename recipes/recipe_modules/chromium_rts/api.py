@@ -13,7 +13,6 @@ from recipe_engine.config_types import Path
 
 if TYPE_CHECKING:
   from RECIPE_MODULES.build.chromium_tests.steps import Test
-  from RECIPE_MODULES.recipe_engine.futures.api import Future
 
 from . import evaluation
 
@@ -22,6 +21,7 @@ RTS_COMPLEMENT_VARIANT = 'rts_complement'
 TEST_RTS_MODEL_EXPERIMENT = 'chromium_rts.filter_file_analysis'
 EXPERIMENTAL_RTS_MODEL_EXPERIMENT = 'chromium_rts.experimental_model'
 RTS_MODEL_CIPD_PREFIX = 'chromium/rts/model/'
+RTS_EXPERIMENTAL_MODEL_CIPD_PREFIX = 'chromium/rts/experimental/'
 DEFAULT_TARGET_CHANGE_RECALL = 0.95
 PROD_MODEL_REF = 'prod'
 MAX_MODEL_REF_LEN = 64
@@ -39,6 +39,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     self._banned_suites = None
     self._experimental_model_refs: list[str] | None = None
     self._generated_experimental_model_refs: list[str] = []
+    self._experimental_filter_errors: dict[str, str] = {}
     self._overwritten_tests: set[str] = set()
     # Tests running the 'rts_complement' command line, i.e. the skipped tests.
     self._complement_tests: set[str] = set()
@@ -137,8 +138,8 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
       TEST_RTS_MODEL_EXPERIMENT in self.m.buildbucket.build.input.experiments
     )
 
-  def filter_file_dir(self, build_dir: Path) -> Path:
-    """Returns the path to the directory containing the RTS filter files."""
+  def get_prod_filter_file_dir(self, build_dir: Path) -> Path:
+    """Returns the path to the directory containing prod RTS filter files."""
     return build_dir / 'gen' / 'rts'
 
   def experimental_filter_file_dir(
@@ -149,10 +150,54 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
 
   def get_filter_file_dirs(self, build_dir: Path) -> list[Path]:
     """Returns prod and generated experimental filter directories to archive."""
-    return [self.filter_file_dir(build_dir)] + [
+    return [self.get_prod_filter_file_dir(build_dir)] + [
       self.experimental_filter_file_dir(build_dir, ref)
       for ref in self._generated_experimental_model_refs
     ]
+
+  def find_filter_files(self, build_dir: Path) -> list[Path]:
+    """Finds generated prod and experimental RTS filter files to archive."""
+    filter_files: list[Path] = []
+    prod_filter_dir = self.get_prod_filter_file_dir(build_dir)
+    if self.m.path.exists(prod_filter_dir):
+      filter_files.extend(
+        self.m.file.glob_paths(
+          'find generated RTS filter files',
+          prod_filter_dir,
+          '*.filter',
+        )
+      )
+
+    if self._generated_experimental_model_refs:
+      with self.m.step.nest(
+        'find generated experimental RTS filter files'
+      ) as exp_nest:
+        for ref in self._generated_experimental_model_refs:
+          exp_filter_dir = self.experimental_filter_file_dir(build_dir, ref)
+          if not self.m.path.exists(exp_filter_dir):
+            continue
+          try:
+            filter_files.extend(
+              self.m.file.glob_paths(
+                f'find ({ref})',
+                exp_filter_dir,
+                '*.filter',
+              )
+            )
+          except self.m.step.StepFailure as e:
+            presentation = self.m.step.active_result.presentation
+            self._record_experimental_rts_failure(
+              e,
+              f'Failed to find experimental RTS filter files ({ref})',
+              presentation,
+            )
+            self._experimental_filter_errors[ref] = str(e)
+            presentation.properties['rts_experimental_filter_errors'] = dict(
+              self._experimental_filter_errors
+            )
+        exp_nest.status = self.m.step.SUCCESS
+
+    return filter_files
 
   def _get_isolate_target(self, test: Test) -> str:
     """Returns the isolate target name for a test."""
@@ -177,9 +222,9 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     """Returns the path to the RTS filter file for a test.
 
     When filter_dir is provided, it replaces the default
-    filter_file_dir(build_dir) path.
+    get_prod_filter_file_dir(build_dir) path.
     """
-    base_dir = filter_dir or self.filter_file_dir(build_dir)
+    base_dir = filter_dir or self.get_prod_filter_file_dir(build_dir)
     target_name = self._get_isolate_target(test)
     suffix = '_inverted' if inverted else ''
     if self._is_ios_simulator_suite(test, target_name):
@@ -217,6 +262,28 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     presentation.step_text = f'{step_text_prefix}: {error}'
     presentation.logs['exception'] = traceback.format_exc().splitlines()
 
+  def _handle_model_generation_error(
+    self,
+    error: Exception,
+    step_text_prefix: str,
+    *,
+    is_experimental: bool,
+    emit_prod_properties: bool,
+  ) -> None:
+    """Records a model fetch or filter-generation error."""
+    presentation = self.m.step.active_result.presentation
+    if is_experimental:
+      self._record_experimental_rts_failure(
+        error, step_text_prefix, presentation
+      )
+    else:
+      self._disable_rts_with_reason(
+        error,
+        step_text_prefix,
+        presentation,
+        emit_prod_properties=emit_prod_properties,
+      )
+
   def generate_filter_files(
     self,
     src_dir: Path,
@@ -226,6 +293,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
   ) -> None:
     """Generates RTS filter files if RTS is enabled."""
     self._generated_experimental_model_refs = []
+    self._experimental_filter_errors = {}
     if not self._should_generate_filters(tests):
       return
     use_prod = self._should_use_prod_filters(tests)
@@ -250,145 +318,148 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
       valid_targets = sorted(targets - banned_suites)
 
     if not exp_refs:
-      self._generate_prod_filter_files(
-        src_dir, build_dir, affected_files, valid_targets, use_prod
+      self._generate_model_filter_files(
+        src_dir,
+        build_dir,
+        affected_files,
+        valid_targets,
+        use_prod=use_prod,
       )
       return
 
     prod_fut = self.m.futures.spawn(
-      self._generate_prod_filter_files,
+      self._generate_model_filter_files,
       src_dir,
       build_dir,
       affected_files,
       valid_targets,
-      use_prod,
+      use_prod=use_prod,
       __name='rts-prod',
-      __meta=PROD_MODEL_REF,
     )
-    self._generate_experimental_filter_files(
-      src_dir,
-      build_dir,
-      affected_files,
-      valid_targets,
-      exp_refs,
-      prod_fut,
-    )
-
-  def _generate_prod_filter_files(
-    self,
-    src_dir: Path,
-    build_dir: Path,
-    affected_files: list[str],
-    valid_targets: list[str],
-    use_prod: bool,
-  ) -> bool:
-    """Fetches the prod RTS model and generates prod filter files."""
-    try:
-      model_dir = self._fetch_chromium_rts_model(emit_prod_properties=use_prod)
-      if not model_dir or self._rts_disabled:
-        return False
-
-      self._run_rts_select(
-        src_dir=src_dir,
-        model_dir=model_dir,
-        out_dir=self.filter_file_dir(build_dir),
-        affected_files=affected_files,
-        valid_targets=valid_targets,
-        step_name='generate chromium-rts filter files',
-        gen_inverse=use_prod,
-      )
-      return True
-    except Exception as e:
-      self._disable_rts_with_reason(
-        e,
-        'RTS filter generation failed, falling back to all tests',
-        self.m.step.active_result.presentation,
-        emit_prod_properties=use_prod,
-      )
-      return False
-
-  def _generate_single_experimental_filter_files(
-    self,
-    cipd_ref: str,
-    src_dir: Path,
-    build_dir: Path,
-    affected_files: list[str],
-    valid_targets: list[str],
-  ) -> tuple[str | None, str | None]:
-    """Fetches one experimental model and generates its shadow filters."""
-    model_dir, instance_id, fetch_error = self._fetch_experimental_rts_model(
-      cipd_ref
-    )
-    if not model_dir or not instance_id:
-      return None, fetch_error
-    try:
-      self._run_rts_select(
-        src_dir=src_dir,
-        model_dir=model_dir,
-        out_dir=self.experimental_filter_file_dir(build_dir, cipd_ref),
-        affected_files=affected_files,
-        valid_targets=valid_targets,
-        step_name=f'select ({cipd_ref})',
-        gen_inverse=False,
-        timeout=EXPERIMENTAL_RTS_SELECT_TIMEOUT_SECS,
-      )
-      return instance_id, None
-    except Exception as e:
-      self._record_experimental_rts_failure(
-        e,
-        f'Experimental RTS filter generation failed ({cipd_ref})',
-        self.m.step.active_result.presentation,
-      )
-      return instance_id, str(e)
-
-  def _generate_experimental_filter_files(
-    self,
-    src_dir: Path,
-    build_dir: Path,
-    affected_files: list[str],
-    valid_targets: list[str],
-    exp_refs: list[str],
-    prod_fut: Future[bool],
-  ) -> None:
-    """Generates shadow filter files concurrently alongside prod RTS."""
     results: dict[str, tuple[str | None, str | None]] = {}
-    prod_ok = False
     with self.m.step.nest(
       'generate experimental chromium-rts filter files'
     ) as nest:
       exp_futs = [
         self.m.futures.spawn(
-          self._generate_single_experimental_filter_files,
-          cipd_ref,
+          self._generate_model_filter_files,
           src_dir,
           build_dir,
           affected_files,
           valid_targets,
+          cipd_ref=cipd_ref,
+          is_experimental=True,
           __name=f'rts-exp-{cipd_ref}',
           __meta=cipd_ref,
         )
         for cipd_ref in exp_refs
       ]
-      for fut in self.m.futures.iwait([prod_fut, *exp_futs]):
-        if fut is prod_fut:
-          prod_ok = fut.result()
-        else:
-          results[fut.meta] = fut.result()
+      for fut in self.m.futures.iwait(exp_futs):
+        results[fut.meta] = fut.result()
 
-      if not prod_ok:
+      _, prod_error = prod_fut.result()
+      if prod_error is not None:
         return
 
       versions = {
         ref: instance_id for ref in exp_refs if (instance_id := results[ref][0])
       }
-      failures = {ref: error for ref in exp_refs if (error := results[ref][1])}
+      errors = {ref: error for ref in exp_refs if (error := results[ref][1])}
       self._generated_experimental_model_refs = [
         ref for ref in exp_refs if results[ref][1] is None
       ]
+      self._experimental_filter_errors.update(errors)
       if versions:
         nest.properties['rts_experimental_model_versions'] = versions
-      if failures:
-        nest.properties['rts_experimental_failures'] = failures
+      if self._experimental_filter_errors:
+        nest.properties['rts_experimental_filter_errors'] = dict(
+          self._experimental_filter_errors
+        )
+
+  def _generate_model_filter_files(
+    self,
+    src_dir: Path,
+    build_dir: Path,
+    affected_files: list[str],
+    valid_targets: list[str],
+    *,
+    cipd_ref: str = PROD_MODEL_REF,
+    is_experimental: bool = False,
+    use_prod: bool = True,
+  ) -> tuple[str | None, str | None]:
+    """Fetches an RTS model and generates its filter files.
+
+    Returns (instance_id, error) where error is None on success.
+    """
+    if is_experimental:
+      package_prefix = RTS_EXPERIMENTAL_MODEL_CIPD_PREFIX
+      install_dir = self.m.path.cleanup_dir / 'rts-model-experiments' / cipd_ref
+      fetch_step_name = f'install experimental RTS model ({cipd_ref})'
+      fetch_err_prefix = (
+        f'Failed to install experimental RTS model ({cipd_ref})'
+      )
+      out_dir = self.experimental_filter_file_dir(build_dir, cipd_ref)
+      select_step_name = f'select ({cipd_ref})'
+      select_err_prefix = (
+        f'Experimental RTS filter generation failed ({cipd_ref})'
+      )
+      gen_inverse = False
+      timeout = EXPERIMENTAL_RTS_SELECT_TIMEOUT_SECS
+    else:
+      package_prefix = RTS_MODEL_CIPD_PREFIX
+      install_dir = self.m.path.cleanup_dir / 'rts-model'
+      fetch_step_name = 'install RTS model'
+      fetch_err_prefix = (
+        'Failed to install RTS model, falling back to all tests'
+      )
+      out_dir = self.get_prod_filter_file_dir(build_dir)
+      select_step_name = 'generate chromium-rts filter files'
+      select_err_prefix = (
+        'RTS filter generation failed, falling back to all tests'
+      )
+      gen_inverse = use_prod
+      timeout = None
+
+    try:
+      instance_id = self._fetch_rts_model_cipd(
+        cipd_ref=cipd_ref,
+        install_dir=install_dir,
+        step_name=fetch_step_name,
+        package_prefix=package_prefix,
+      )
+      if not is_experimental:
+        self.m.step.active_result.presentation.properties[
+          'rts_model_version'
+        ] = instance_id
+    except Exception as e:
+      self._handle_model_generation_error(
+        e,
+        fetch_err_prefix,
+        is_experimental=is_experimental,
+        emit_prod_properties=use_prod,
+      )
+      return None, str(e)
+
+    try:
+      self._run_rts_select(
+        src_dir=src_dir,
+        model_dir=install_dir,
+        out_dir=out_dir,
+        affected_files=affected_files,
+        valid_targets=valid_targets,
+        step_name=select_step_name,
+        gen_inverse=gen_inverse,
+        timeout=timeout,
+      )
+      return instance_id, None
+    except Exception as e:
+      self._handle_model_generation_error(
+        e,
+        select_err_prefix,
+        is_experimental=is_experimental,
+        emit_prod_properties=use_prod,
+      )
+      return instance_id, str(e)
 
   def _run_rts_select(
     self,
@@ -484,10 +555,11 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     cipd_ref: str,
     install_dir: Path,
     step_name: str,
+    package_prefix: str = RTS_MODEL_CIPD_PREFIX,
   ) -> str:
     """Installs an RTS model CIPD ref and returns its instance ID."""
     platform = self.m.cipd.platform
-    package_name = RTS_MODEL_CIPD_PREFIX + platform
+    package_name = package_prefix + platform
     ensure_file = self.m.cipd.EnsureFile()
     ensure_file.add_package(package_name, cipd_ref)
     model_pins = self.m.cipd.ensure(install_dir, ensure_file, name=step_name)
@@ -496,51 +568,6 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
       f'instance_id: {instance_id}'
     )
     return instance_id
-
-  def _fetch_chromium_rts_model(
-    self, emit_prod_properties: bool = True
-  ) -> Path | None:
-    """Fetches the prod RTS model from CIPD."""
-    try:
-      install_dir = self.m.path.cleanup_dir / 'rts-model'
-      instance_id = self._fetch_rts_model_cipd(
-        cipd_ref=PROD_MODEL_REF,
-        install_dir=install_dir,
-        step_name='install RTS model',
-      )
-      self.m.step.active_result.presentation.properties['rts_model_version'] = (
-        instance_id
-      )
-      return install_dir
-    except Exception as e:
-      self._disable_rts_with_reason(
-        e,
-        'Failed to install RTS model, falling back to all tests',
-        self.m.step.active_result.presentation,
-        emit_prod_properties=emit_prod_properties,
-      )
-      return None
-
-  def _fetch_experimental_rts_model(
-    self,
-    cipd_ref: str,
-  ) -> tuple[Path | None, str | None, str | None]:
-    """Fetches an experimental RTS model ref from CIPD."""
-    try:
-      install_dir = self.m.path.cleanup_dir / 'rts-model-experiments' / cipd_ref
-      instance_id = self._fetch_rts_model_cipd(
-        cipd_ref=cipd_ref,
-        install_dir=install_dir,
-        step_name=f'install experimental RTS model ({cipd_ref})',
-      )
-      return install_dir, instance_id, None
-    except Exception as e:
-      self._record_experimental_rts_failure(
-        e,
-        f'Failed to install experimental RTS model ({cipd_ref})',
-        self.m.step.active_result.presentation,
-      )
-      return None, None, str(e)
 
   def evaluate_rts(
     self,

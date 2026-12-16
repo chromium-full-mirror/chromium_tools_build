@@ -1065,6 +1065,48 @@ def GenTests(api: TEST_DEPS):
   )
 
   yield api.test(
+    'rts_experimental_model_forwarded',
+    api.chromium.try_build(
+      builder_group='fake-try-group',
+      builder='fake-orchestrator',
+      revision='d3advegg13',
+      experiments=['chromium_rts.experimental_model'],
+      tags=api.buildbucket.tags(
+        cq_equivalent_cl_group_key='12345', cq_attempt_key='67890'
+      ),
+    ),
+    ctbc_properties(),
+    api.properties(
+      **{
+        '$build/chromium_orchestrator': InputProperties(
+          compilator='fake-compilator',
+          compilator_watcher_git_revision='e841fc',
+        ),
+      }
+    ),
+    api.chromium_orchestrator.override_compilator_build_proto_fetch(),
+    api.chromium_orchestrator.override_schedule_compilator_build(),
+    api.chromium_orchestrator.override_compilator_steps(
+      tests=['browser_tests', 'content_unittests']
+    ),
+    api.chromium_orchestrator.override_compilator_steps(is_compile_phase=False),
+    api.chromium_orchestrator.override_test_spec(
+      builder_group='fake-group',
+      builder='fake-builder',
+      tester='fake-tester',
+      tests=['browser_tests', 'content_unittests'],
+    ),
+    api.post_process(
+      post_process.LogContains,
+      'trigger compilator (with patch)',
+      'request',
+      ['chromium_rts.experimental_model'],
+    ),
+    api.post_process(post_process.DoesNotRun, 'Evaluate chromium-rts safety'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
     'no_tests_to_trigger',
     api.chromium.try_build(
       builder_group='fake-try-group',
