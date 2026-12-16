@@ -876,6 +876,108 @@
   },
   {
     "cmd": [],
+    "name": "create rust kzip"
+  },
+  {
+    "cmd": [
+      "cipd",
+      "ensure",
+      "-root",
+      "[START_DIR]/packages",
+      "-ensure-file",
+      "@Subdir kythe\ninfra/3pp/tools/kythe version:3@v0.0.76",
+      "-max-threads",
+      "0",
+      "-json-output",
+      "/path/to/tmp/json"
+    ],
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "chromium:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "create rust kzip.ensure_installed",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@",
+      "@@@STEP_LOG_LINE@json.output@{@@@",
+      "@@@STEP_LOG_LINE@json.output@  \"result\": {@@@",
+      "@@@STEP_LOG_LINE@json.output@    \"kythe\": [@@@",
+      "@@@STEP_LOG_LINE@json.output@      {@@@",
+      "@@@STEP_LOG_LINE@json.output@        \"instance_id\": \"resolved-instance_id-of-version:3@v0.0.7\",@@@",
+      "@@@STEP_LOG_LINE@json.output@        \"package\": \"infra/3pp/tools/kythe\"@@@",
+      "@@@STEP_LOG_LINE@json.output@      }@@@",
+      "@@@STEP_LOG_LINE@json.output@    ]@@@",
+      "@@@STEP_LOG_LINE@json.output@  }@@@",
+      "@@@STEP_LOG_LINE@json.output@}@@@",
+      "@@@STEP_LOG_END@json.output@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "python3",
+      "RECIPE_MODULE[infra::codesearch]/resources/enrich_rust_project_json.py",
+      "[CACHE]/builder/src/out/linux-Debug/rust-project.json"
+    ],
+    "luci_context": {
+      "realm": {
+        "name": "chromium:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "create rust kzip.enrich rust-project.json",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "[START_DIR]/packages/kythe/extractors/rustproject_extractor",
+      "--corpus",
+      "chromium.googlesource.com/chromium/src",
+      "--output",
+      "[CLEANUP]/tmp_tmp_1",
+      "--vnames_json_path",
+      "[{\"pattern\": \"../../(.*)\", \"vname\": {\"path\": \"@1@\"}}, {\"pattern\": \"([^.].*)\", \"vname\": {\"path\": \"linux-Debug/@1@\", \"root\": \"out\"}}]",
+      "--root",
+      "[CACHE]/builder/src/out/linux-Debug",
+      "--project_json",
+      "[CACHE]/builder/src/out/linux-Debug/rust-project.json",
+      "--build_config",
+      "linux"
+    ],
+    "luci_context": {
+      "realm": {
+        "name": "chromium:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "create rust kzip.extract Rust kzips",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@"
+    ]
+  },
+  {
+    "cmd": [],
     "name": "install infra/tools/package_index"
   },
   {
@@ -984,13 +1086,15 @@
       "--path_to_gn_targets",
       "[CACHE]/builder/src/out/linux-Debug/gn_targets.json",
       "--path_to_archive_output",
-      "[CLEANUP]/tmp_tmp_1",
+      "[CLEANUP]/tmp_tmp_2",
       "--corpus",
       "chromium.googlesource.com/chromium/src",
       "--project",
       "chrome",
       "--path_to_java_kzips",
       "[CACHE]/builder/src/out/linux-Debug/kzip",
+      "--extra_kzips",
+      "[CLEANUP]/tmp_tmp_1",
       "--out_dir",
       "src/out/linux-Debug",
       "--build_config",
@@ -1013,133 +1117,6 @@
     "name": "create kythe index pack"
   },
   {
-    "cmd": [],
-    "name": "create rust kzip"
-  },
-  {
-    "cmd": [
-      "cipd",
-      "ensure",
-      "-root",
-      "[START_DIR]/packages",
-      "-ensure-file",
-      "@Subdir kythe\ninfra/3pp/tools/kythe version:3@v0.0.76",
-      "-max-threads",
-      "0",
-      "-json-output",
-      "/path/to/tmp/json"
-    ],
-    "infra_step": true,
-    "luci_context": {
-      "realm": {
-        "name": "chromium:ci"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "create rust kzip.ensure_installed",
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@1@@@",
-      "@@@STEP_LOG_LINE@json.output@{@@@",
-      "@@@STEP_LOG_LINE@json.output@  \"result\": {@@@",
-      "@@@STEP_LOG_LINE@json.output@    \"kythe\": [@@@",
-      "@@@STEP_LOG_LINE@json.output@      {@@@",
-      "@@@STEP_LOG_LINE@json.output@        \"instance_id\": \"resolved-instance_id-of-version:3@v0.0.7\",@@@",
-      "@@@STEP_LOG_LINE@json.output@        \"package\": \"infra/3pp/tools/kythe\"@@@",
-      "@@@STEP_LOG_LINE@json.output@      }@@@",
-      "@@@STEP_LOG_LINE@json.output@    ]@@@",
-      "@@@STEP_LOG_LINE@json.output@  }@@@",
-      "@@@STEP_LOG_LINE@json.output@}@@@",
-      "@@@STEP_LOG_END@json.output@@@"
-    ]
-  },
-  {
-    "cmd": [
-      "python3",
-      "RECIPE_MODULE[infra::codesearch]/resources/enrich_rust_project_json.py",
-      "[CACHE]/builder/src/out/linux-Debug/rust-project.json"
-    ],
-    "luci_context": {
-      "realm": {
-        "name": "chromium:ci"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "create rust kzip.enrich rust-project.json",
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@1@@@"
-    ]
-  },
-  {
-    "cmd": [
-      "[START_DIR]/packages/kythe/extractors/rustproject_extractor",
-      "--corpus",
-      "chromium.googlesource.com/chromium/src",
-      "--output",
-      "[CLEANUP]/tmp_tmp_2",
-      "--vnames_json_path",
-      "[{\"pattern\": \"../../(.*)\", \"vname\": {\"path\": \"@1@\"}}, {\"pattern\": \"([^.].*)\", \"vname\": {\"path\": \"linux-Debug/@1@\", \"root\": \"out\"}}]",
-      "--root",
-      "[CACHE]/builder/src/out/linux-Debug",
-      "--project_json",
-      "[CACHE]/builder/src/out/linux-Debug/rust-project.json",
-      "--build_config",
-      "linux"
-    ],
-    "luci_context": {
-      "realm": {
-        "name": "chromium:ci"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "create rust kzip.extract Rust kzips",
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@1@@@"
-    ]
-  },
-  {
-    "cmd": [
-      "[START_DIR]/packages/kythe/tools/kzip",
-      "merge",
-      "--encoding",
-      "PROTO",
-      "--output",
-      "[CLEANUP]/tmp_tmp_3",
-      "[CLEANUP]/tmp_tmp_1",
-      "[CLEANUP]/tmp_tmp_2"
-    ],
-    "luci_context": {
-      "realm": {
-        "name": "chromium:ci"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "merge kzips"
-  },
-  {
     "cmd": [
       "python3",
       "-u",
@@ -1148,7 +1125,7 @@
       "RECIPE_REPO[depot_tools]/gsutil.py",
       "----",
       "cp",
-      "[CLEANUP]/tmp_tmp_3",
+      "[CLEANUP]/tmp_tmp_2",
       "gs://chrome-internal-codesearch/prod/chrome_linux_170242_f27fede2220bcd326aee3e86ddfd4ebd0fe58cb9+1337000001.kzip"
     ],
     "infra_step": true,

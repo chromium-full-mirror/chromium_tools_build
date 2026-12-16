@@ -10,6 +10,7 @@ from recipe_engine.post_process import (
   DoesNotRun,
   MustRun,
   StepCommandContains,
+  StepCommandDoesNotContain,
   StepTextEquals,
   StatusSuccess,
 )
@@ -463,11 +464,6 @@ def RunSteps(api: DEPS, properties):
   # Process annotations and add kythe metadata.
   api.codesearch.add_kythe_metadata()
 
-  # Create the initial kythe index pack.
-  initial_index_pack_path = api.codesearch.create_kythe_index_pack(
-    use_siso=True
-  )
-
   # Create the Rust index pack on supported platforms.
   # The extractor is currently only built for Linux and Mac.
   rust_index_pack_path = None
@@ -578,23 +574,22 @@ def RunSteps(api: DEPS, properties):
         )
         result.presentation.logs['exception'] = str(exc).splitlines()
 
-  # Merge the index packs when available.
-  final_index_pack_path = initial_index_pack_path
+  # Create the kythe index pack, merging any extra kzips in a single pass.
   additional_kzips = [
     kzip
     for kzip in (rust_index_pack_path, python_kzip_path, starlark_kzip_path)
     if kzip
   ]
-  if additional_kzips:
-    final_index_pack_path = api.codesearch.run_kzip_merge(
-      initial_index_pack_path, *additional_kzips
-    )
+  final_index_pack_path = api.codesearch.create_kythe_index_pack(
+    use_siso=True,
+    extra_kzips=additional_kzips or None,
+  )
 
   # Early return if it's tryserver, don't upload and sync repo.
   if api.tryserver.is_tryserver:
     return
 
-  # Upload the initial kythe index pack.
+  # Upload the kythe index pack.
   api.codesearch.upload_kythe_index_pack(
     index_pack_kythe_path=final_index_pack_path,
     commit_hash=properties.codesearch_mirror_revision or _get_revision(api),
@@ -832,10 +827,9 @@ def GenTests(api: TEST_DEPS):
     api.post_process(DoesNotRun, ('create rust kzip.create minimal kzip')),
     api.post_process(DoesNotRun, 'merge kzips'),
     api.post_process(
-      StepCommandContains,
-      'gsutil upload kythe index pack',
-      # Non-merged original package_index output file.
-      ['[CLEANUP]/tmp_tmp_1'],
+      StepCommandDoesNotContain,
+      'create kythe index pack',
+      ['--extra_kzips'],
     ),
     api.post_process(StatusSuccess),
     api.post_process(post_process.DropExpectation),
@@ -851,10 +845,9 @@ def GenTests(api: TEST_DEPS):
     api.post_process(DoesNotRun, ('create rust kzip.create minimal kzip')),
     api.post_process(DoesNotRun, 'merge kzips'),
     api.post_process(
-      StepCommandContains,
-      'gsutil upload kythe index pack',
-      # Non-merged original package_index output file.
-      ['[CLEANUP]/tmp_tmp_1'],
+      StepCommandDoesNotContain,
+      'create kythe index pack',
+      ['--extra_kzips'],
     ),
     api.post_process(StatusSuccess),
     api.post_process(post_process.DropExpectation),
@@ -877,10 +870,9 @@ def GenTests(api: TEST_DEPS):
     api.post_process(DoesNotRun, ('create rust kzip.create minimal kzip')),
     api.post_process(DoesNotRun, 'merge kzips'),
     api.post_process(
-      StepCommandContains,
-      'gsutil upload kythe index pack',
-      # Non-merged original package_index output file.
-      ['[CLEANUP]/tmp_tmp_1'],
+      StepCommandDoesNotContain,
+      'create kythe index pack',
+      ['--extra_kzips'],
     ),
     api.post_process(StatusSuccess),
     api.post_process(post_process.DropExpectation),
@@ -907,10 +899,9 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(DoesNotRun, 'merge kzips'),
     api.post_process(
-      StepCommandContains,
-      'gsutil upload kythe index pack',
-      # Non-merged original package_index output file.
-      ['[CLEANUP]/tmp_tmp_1'],
+      StepCommandDoesNotContain,
+      'create kythe index pack',
+      ['--extra_kzips'],
     ),
     api.post_process(StatusSuccess),
     api.post_process(post_process.DropExpectation),
@@ -923,16 +914,17 @@ def GenTests(api: TEST_DEPS):
     api.chromium.generic_build(builder='codesearch-gen-chromium-linux'),
     api.post_process(MustRun, 'create rust kzip.extract Rust kzips'),
     api.post_process(DoesNotRun, 'create rust kzip.create minimal kzip'),
-    api.post_process(MustRun, 'merge kzips'),
+    api.post_process(DoesNotRun, 'merge kzips'),
     api.post_process(MustRun, 'get c++ dependencies from siso'),
     api.post_process(
-      StepCommandContains, 'merge kzips', ['--output', '[CLEANUP]/tmp_tmp_3']
+      StepCommandContains,
+      'create kythe index pack',
+      ['--extra_kzips', '[CLEANUP]/tmp_tmp_1'],
     ),
     api.post_process(
       StepCommandContains,
       'gsutil upload kythe index pack',
-      # Note how this path corresponds to the merge kzip output.
-      ['[CLEANUP]/tmp_tmp_3'],
+      ['[CLEANUP]/tmp_tmp_2'],
     ),
     api.post_process(StatusSuccess),
     api.post_process(post_process.DropExpectation),
@@ -945,15 +937,16 @@ def GenTests(api: TEST_DEPS):
     api.chromium.generic_build(builder='codesearch-gen-chromium-mac'),
     api.post_process(MustRun, 'create rust kzip.extract Rust kzips'),
     api.post_process(DoesNotRun, 'create rust kzip.create minimal kzip'),
-    api.post_process(MustRun, 'merge kzips'),
+    api.post_process(DoesNotRun, 'merge kzips'),
     api.post_process(
-      StepCommandContains, 'merge kzips', ['--output', '[CLEANUP]/tmp_tmp_3']
+      StepCommandContains,
+      'create kythe index pack',
+      ['--extra_kzips', '[CLEANUP]/tmp_tmp_1'],
     ),
     api.post_process(
       StepCommandContains,
       'gsutil upload kythe index pack',
-      # Note how this path corresponds to the merge kzip output.
-      ['[CLEANUP]/tmp_tmp_3'],
+      ['[CLEANUP]/tmp_tmp_2'],
     ),
     api.post_process(StatusSuccess),
     api.post_process(post_process.DropExpectation),
@@ -975,15 +968,16 @@ def GenTests(api: TEST_DEPS):
     ),
     api.step_data('create rust kzip.create minimal kzip'),
     api.post_process(MustRun, 'create rust kzip.create minimal kzip'),
-    api.post_process(MustRun, 'merge kzips'),
+    api.post_process(DoesNotRun, 'merge kzips'),
     api.post_process(
-      StepCommandContains, 'merge kzips', ['--output', '[CLEANUP]/tmp_tmp_5']
+      StepCommandContains,
+      'create kythe index pack',
+      ['--extra_kzips', '[CLEANUP]/tmp_tmp_3'],
     ),
     api.post_process(
       StepCommandContains,
       'gsutil upload kythe index pack',
-      # Note how this path corresponds to the merge kzip output.
-      ['[CLEANUP]/tmp_tmp_5'],
+      ['[CLEANUP]/tmp_tmp_4'],
     ),
     api.post_process(StatusSuccess),
     api.post_process(post_process.DropExpectation),
@@ -999,9 +993,13 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(DoesNotRun, 'merge kzips'),
     api.post_process(
+      StepCommandDoesNotContain,
+      'create kythe index pack',
+      ['--extra_kzips'],
+    ),
+    api.post_process(
       StepCommandContains,
       'gsutil upload kythe index pack',
-      # Non-merged original package_index output file.
       ['[CLEANUP]/tmp_tmp_1'],
     ),
     api.post_process(StatusSuccess),
@@ -1021,7 +1019,12 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(DoesNotRun, 'build python kzip'),
     api.post_process(MustRun, 'build starlark kzip'),
-    api.post_process(MustRun, 'merge kzips'),
+    api.post_process(DoesNotRun, 'merge kzips'),
+    api.post_process(
+      StepCommandContains,
+      'create kythe index pack',
+      ['--extra_kzips', '[CLEANUP]/tmp_tmp_2/starlark_kzip.kzip'],
+    ),
     api.post_process(StatusSuccess),
     api.post_process(post_process.DropExpectation),
   )
@@ -1039,7 +1042,12 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(DoesNotRun, 'build starlark kzip'),
     api.post_process(MustRun, 'build python kzip'),
-    api.post_process(MustRun, 'merge kzips'),
+    api.post_process(DoesNotRun, 'merge kzips'),
+    api.post_process(
+      StepCommandContains,
+      'create kythe index pack',
+      ['--extra_kzips', '[CLEANUP]/tmp_tmp_1/python_kzip.kzip'],
+    ),
     api.post_process(StatusSuccess),
     api.post_process(post_process.DropExpectation),
   )
@@ -1055,10 +1063,9 @@ def GenTests(api: TEST_DEPS):
     api.post_process(DoesNotRun, 'build starlark kzip'),
     api.post_process(DoesNotRun, 'merge kzips'),
     api.post_process(
-      StepCommandContains,
-      'gsutil upload kythe index pack',
-      # Non-merged original package_index output file.
-      ['[CLEANUP]/tmp_tmp_1'],
+      StepCommandDoesNotContain,
+      'create kythe index pack',
+      ['--extra_kzips'],
     ),
     api.post_process(StatusSuccess),
     api.post_process(post_process.DropExpectation),
