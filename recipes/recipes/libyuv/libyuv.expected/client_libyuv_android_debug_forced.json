@@ -517,23 +517,13 @@
   },
   {
     "cmd": [
-      "python3",
-      "RECIPE_REPO[build]/recipes/zip_build.py",
-      "--target",
-      "Debug",
-      "--gsutil-py-path",
-      "RECIPE_REPO[depot_tools]/gsutil.py",
-      "--staging-dir",
-      "[CACHE]/cs",
-      "--src-dir",
-      "[CACHE]/builder/src",
-      "--build-url",
-      "gs://chromium-libyuv/client.libyuv/Android Debug",
-      "--build_revision",
-      "acd0dbe7aa79f567dca274c02470e1319f739b36",
-      "--json-urls",
-      "/path/to/tmp/json"
+      "vpython3",
+      "[CACHE]/builder/src/build/symlink.py",
+      "-f",
+      "[CACHE]/builder/src/third_party/android_sdk/public/platform-tools/adb",
+      "~/adb"
     ],
+    "cwd": "[CACHE]/builder",
     "infra_step": true,
     "luci_context": {
       "realm": {
@@ -547,25 +537,18 @@
         "hostname": "rdbhost"
       }
     },
-    "name": "package build",
-    "~followup_annotations": [
-      "@@@STEP_LOG_LINE@json.output@{@@@",
-      "@@@STEP_LOG_LINE@json.output@  \"storage_url\": \"gs://zip_build.example.com/output.zip\",@@@",
-      "@@@STEP_LOG_LINE@json.output@  \"zip_url\": \"https://storage.cloud.google.com/zip_build.example.com/output.zip\"@@@",
-      "@@@STEP_LOG_LINE@json.output@}@@@",
-      "@@@STEP_LOG_END@json.output@@@",
-      "@@@STEP_LINK@download@gs://zip_build.example.com/output.zip@@@",
-      "@@@SET_BUILD_PROPERTY@build_archive_url@\"https://storage.cloud.google.com/zip_build.example.com/output.zip\"@@@"
-    ]
+    "name": "create adb symlink"
   },
   {
     "cmd": [
-      "prpc",
-      "call",
-      "-format=json",
-      "luci-scheduler.appspot.com",
-      "scheduler.Scheduler.EmitTriggers"
+      "vpython3",
+      "RECIPE_REPO[build]/recipes/daemonizer.py",
+      "--",
+      "[CACHE]/builder/src/build/android/adb_logcat_monitor.py",
+      "[CLEANUP]/logcat",
+      "[CACHE]/builder/src/third_party/android_sdk/public/platform-tools/adb"
     ],
+    "cwd": "[CACHE]/builder",
     "infra_step": true,
     "luci_context": {
       "realm": {
@@ -579,41 +562,191 @@
         "hostname": "rdbhost"
       }
     },
-    "name": "luci-scheduler.EmitTriggers",
-    "stdin": "{\"batches\": [{\"jobs\": [{\"job\": \"Android Tester ARM32 Debug (Nexus 5X)\", \"project\": \"libyuv\"}], \"trigger\": {\"buildbucket\": {\"properties\": {\"parent_buildername\": \"Android Debug\", \"parent_got_revision\": \"acd0dbe7aa79f567dca274c02470e1319f739b36\", \"revision\": \"acd0dbe7aa79f567dca274c02470e1319f739b36\"}, \"tags\": [\"parent_buildername:Android Debug\", \"parent_buildnumber:1337\", \"user_agent:recipe\"]}, \"id\": \"6a0a73b0-070b-492b-9135-9f26a2a00001\", \"title\": \"Android Debug/1337\", \"url\": \"https://cr-buildbucket.appspot.com/build/8945511751514863184\"}}], \"timestamp\": 1337000006000000}",
-    "~followup_annotations": [
-      "@@@STEP_LOG_LINE@input@{@@@",
-      "@@@STEP_LOG_LINE@input@    \"batches\": [@@@",
-      "@@@STEP_LOG_LINE@input@        {@@@",
-      "@@@STEP_LOG_LINE@input@            \"jobs\": [@@@",
-      "@@@STEP_LOG_LINE@input@                {@@@",
-      "@@@STEP_LOG_LINE@input@                    \"job\": \"Android Tester ARM32 Debug (Nexus 5X)\",@@@",
-      "@@@STEP_LOG_LINE@input@                    \"project\": \"libyuv\"@@@",
-      "@@@STEP_LOG_LINE@input@                }@@@",
-      "@@@STEP_LOG_LINE@input@            ],@@@",
-      "@@@STEP_LOG_LINE@input@            \"trigger\": {@@@",
-      "@@@STEP_LOG_LINE@input@                \"buildbucket\": {@@@",
-      "@@@STEP_LOG_LINE@input@                    \"properties\": {@@@",
-      "@@@STEP_LOG_LINE@input@                        \"parent_buildername\": \"Android Debug\",@@@",
-      "@@@STEP_LOG_LINE@input@                        \"parent_got_revision\": \"acd0dbe7aa79f567dca274c02470e1319f739b36\",@@@",
-      "@@@STEP_LOG_LINE@input@                        \"revision\": \"acd0dbe7aa79f567dca274c02470e1319f739b36\"@@@",
-      "@@@STEP_LOG_LINE@input@                    },@@@",
-      "@@@STEP_LOG_LINE@input@                    \"tags\": [@@@",
-      "@@@STEP_LOG_LINE@input@                        \"parent_buildername:Android Debug\",@@@",
-      "@@@STEP_LOG_LINE@input@                        \"parent_buildnumber:1337\",@@@",
-      "@@@STEP_LOG_LINE@input@                        \"user_agent:recipe\"@@@",
-      "@@@STEP_LOG_LINE@input@                    ]@@@",
-      "@@@STEP_LOG_LINE@input@                },@@@",
-      "@@@STEP_LOG_LINE@input@                \"id\": \"6a0a73b0-070b-492b-9135-9f26a2a00001\",@@@",
-      "@@@STEP_LOG_LINE@input@                \"title\": \"Android Debug/1337\",@@@",
-      "@@@STEP_LOG_LINE@input@                \"url\": \"https://cr-buildbucket.appspot.com/build/8945511751514863184\"@@@",
-      "@@@STEP_LOG_LINE@input@            }@@@",
-      "@@@STEP_LOG_LINE@input@        }@@@",
-      "@@@STEP_LOG_LINE@input@    ],@@@",
-      "@@@STEP_LOG_LINE@input@    \"timestamp\": 1337000006000000@@@",
-      "@@@STEP_LOG_LINE@input@}@@@",
-      "@@@STEP_LOG_END@input@@@"
-    ]
+    "name": "spawn_logcat_monitor"
+  },
+  {
+    "cmd": [
+      "vpython3",
+      "RECIPE_REPO[build]/recipes/daemonizer.py",
+      "--action",
+      "restart",
+      "--pid-file-path",
+      "/tmp/device_monitor.pid",
+      "--",
+      "[CACHE]/builder/src/third_party/catapult/devil/devil/android/tools/device_monitor.py",
+      "--adb-path",
+      "[CACHE]/builder/src/third_party/android_sdk/public/platform-tools/adb",
+      "--denylist-file",
+      "[CACHE]/builder/src/out/bad_devices.json"
+    ],
+    "cwd": "[CACHE]/builder",
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "libyuv:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "spawn_device_monitor"
+  },
+  {
+    "cmd": [
+      "vpython3",
+      "RECIPE_MODULE[build::chromium_android]/resources/authorize_adb_devices.py",
+      "--verbose",
+      "--adb-path",
+      "[CACHE]/builder/src/third_party/android_sdk/public/platform-tools/adb"
+    ],
+    "cwd": "[CACHE]/builder",
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "libyuv:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "authorize_adb_devices"
+  },
+  {
+    "cmd": [
+      "[CACHE]/builder/src/out/ade7-Android_Debug/bin/run_libyuv_unittest",
+      "--denylist-file",
+      "[CACHE]/builder/src/out/bad_devices.json",
+      "--verbose",
+      "--adb-path",
+      "[CACHE]/builder/src/third_party/android_sdk/public/platform-tools/adb"
+    ],
+    "cwd": "[CACHE]/builder",
+    "luci_context": {
+      "realm": {
+        "name": "libyuv:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "libyuv_unittest"
+  },
+  {
+    "cmd": [
+      "vpython3",
+      "RECIPE_REPO[build]/recipes/daemonizer.py",
+      "--action",
+      "stop",
+      "--pid-file-path",
+      "/tmp/device_monitor.pid"
+    ],
+    "cwd": "[CACHE]/builder",
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "libyuv:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "shutdown_device_monitor"
+  },
+  {
+    "cmd": [
+      "vpython3",
+      "RECIPE_REPO[build]/recipes/tee.py",
+      "[CACHE]/builder/src/out/ade7-Android_Debug/full_log",
+      "--",
+      "[CACHE]/builder/src/build/android/adb_logcat_printer.py",
+      "[CLEANUP]/logcat"
+    ],
+    "cwd": "[CACHE]/builder",
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "libyuv:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "logcat_dump"
+  },
+  {
+    "cmd": [
+      "[CACHE]/builder/src/third_party/android_platform/development/scripts/stack",
+      "--arch",
+      "arm",
+      "--more-info",
+      "[CACHE]/builder/src/out/ade7-Android_Debug/full_log"
+    ],
+    "cwd": "[CACHE]/builder",
+    "env": {
+      "CHROMIUM_OUTPUT_DIR": "[CACHE]/builder/src/out/ade7-Android_Debug"
+    },
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "libyuv:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "stack_tool_with_logcat_dump"
+  },
+  {
+    "cmd": [
+      "[CACHE]/builder/src/build/android/tombstones.py",
+      "-a",
+      "-s",
+      "-w",
+      "--adb-path",
+      "[CACHE]/builder/src/third_party/android_sdk/public/platform-tools/adb"
+    ],
+    "cwd": "[CACHE]/builder",
+    "env": {
+      "CHROMIUM_OUTPUT_DIR": "[CACHE]/builder/src/out/ade7-Android_Debug"
+    },
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "libyuv:ci"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "stack_tool_for_tombstones"
   },
   {
     "name": "$result"

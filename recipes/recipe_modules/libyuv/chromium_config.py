@@ -19,11 +19,6 @@ def libyuv_clang(c):
   _libyuv_common(c)
 
 
-@CONFIG_CTX(includes=['ninja', 'gcc'])
-def libyuv_gcc(c):
-  _libyuv_common(c)
-
-
 @CONFIG_CTX(includes=['ninja'])
 def libyuv_android(c):
   _libyuv_common(c)

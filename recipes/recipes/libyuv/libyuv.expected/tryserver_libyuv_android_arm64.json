@@ -825,9 +825,10 @@
   {
     "cmd": [
       "vpython3",
-      "[CACHE]/builder/src/build/android/adb_logcat_printer.py",
-      "--output-path",
+      "RECIPE_REPO[build]/recipes/tee.py",
       "[CACHE]/builder/src/out/2067-android_arm64/full_log",
+      "--",
+      "[CACHE]/builder/src/build/android/adb_logcat_printer.py",
       "[CLEANUP]/logcat"
     ],
     "cwd": "[CACHE]/builder",
@@ -845,42 +846,6 @@
       }
     },
     "name": "logcat_dump"
-  },
-  {
-    "cmd": [
-      "python3",
-      "-u",
-      "RECIPE_MODULE[depot_tools::gsutil]/resources/gsutil_smart_retry.py",
-      "--",
-      "RECIPE_REPO[depot_tools]/gsutil.py",
-      "-o",
-      "GSUtil:parallel_composite_upload_threshold=50M",
-      "----",
-      "cp",
-      "-a",
-      "public-read",
-      "[CACHE]/builder/src/out/2067-android_arm64/full_log",
-      "gs://chromium-libyuv/logcat_dumps/android_arm64/1337"
-    ],
-    "cwd": "[CACHE]/builder",
-    "infra_step": true,
-    "luci_context": {
-      "realm": {
-        "name": "libyuv:try"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "gsutil upload",
-    "~followup_annotations": [
-      "@@@STEP_LINK@logcat dump@https://storage.cloud.google.com/chromium-libyuv/logcat_dumps/android_arm64/1337@@@",
-      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"gsutil upload\": \"gs://chromium-libyuv/logcat_dumps/android_arm64/1337\", \"gsutil upload ninja_log\": \"gs://chrome-goma-log/2012/05/14/fakevm999-m9/ninja_log.20120514-125323.00000000-0000-0000-0000-00000000133a.gz\"}@@@"
-    ]
   },
   {
     "cmd": [

@@ -22,14 +22,14 @@
       "--output_json",
       "/path/to/tmp/json",
       "--revision",
-      "src@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "src@refs/heads/main",
       "--refs",
       "refs/heads/main"
     ],
     "cwd": "[CACHE]/builder",
     "env": {
       "CHROME_HEADLESS": "1",
-      "DEPOT_TOOLS_REPORT_BUILD": "libyuv/ci/iOS Release/8945511751514863184",
+      "DEPOT_TOOLS_REPORT_BUILD": "libyuv/ci/iOS ARM64 Debug/8945511751514863184",
       "GIT_BACKENDINFO": "1",
       "GIT_DAPPER_TRACE": "1",
       "GIT_HTTP_LOW_SPEED_LIMIT": "102400",
@@ -67,17 +67,17 @@
       "@@@STEP_LOG_LINE@json.output@{@@@",
       "@@@STEP_LOG_LINE@json.output@  \"did_run\": true,@@@",
       "@@@STEP_LOG_LINE@json.output@  \"fixed_revisions\": {@@@",
-      "@@@STEP_LOG_LINE@json.output@    \"src\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"@@@",
+      "@@@STEP_LOG_LINE@json.output@    \"src\": \"refs/heads/main\"@@@",
       "@@@STEP_LOG_LINE@json.output@  },@@@",
       "@@@STEP_LOG_LINE@json.output@  \"manifest\": {@@@",
       "@@@STEP_LOG_LINE@json.output@    \"src\": {@@@",
       "@@@STEP_LOG_LINE@json.output@      \"repository\": \"https://fake.org/src.git\",@@@",
-      "@@@STEP_LOG_LINE@json.output@      \"revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"@@@",
+      "@@@STEP_LOG_LINE@json.output@      \"revision\": \"acd0dbe7aa79f567dca274c02470e1319f739b36\"@@@",
       "@@@STEP_LOG_LINE@json.output@    }@@@",
       "@@@STEP_LOG_LINE@json.output@  },@@@",
       "@@@STEP_LOG_LINE@json.output@  \"patch_root\": null,@@@",
       "@@@STEP_LOG_LINE@json.output@  \"properties\": {@@@",
-      "@@@STEP_LOG_LINE@json.output@    \"got_revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",@@@",
+      "@@@STEP_LOG_LINE@json.output@    \"got_revision\": \"acd0dbe7aa79f567dca274c02470e1319f739b36\",@@@",
       "@@@STEP_LOG_LINE@json.output@    \"got_revision_cp\": \"refs/heads/main@{#170242}\"@@@",
       "@@@STEP_LOG_LINE@json.output@  },@@@",
       "@@@STEP_LOG_LINE@json.output@  \"root\": \"src\",@@@",
@@ -86,7 +86,7 @@
       "@@@STEP_LOG_LINE@json.output@      \"src\": {@@@",
       "@@@STEP_LOG_LINE@json.output@        \"git_checkout\": {@@@",
       "@@@STEP_LOG_LINE@json.output@          \"repo_url\": \"https://fake.org/src.git\",@@@",
-      "@@@STEP_LOG_LINE@json.output@          \"revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"@@@",
+      "@@@STEP_LOG_LINE@json.output@          \"revision\": \"acd0dbe7aa79f567dca274c02470e1319f739b36\"@@@",
       "@@@STEP_LOG_LINE@json.output@        }@@@",
       "@@@STEP_LOG_LINE@json.output@      }@@@",
       "@@@STEP_LOG_LINE@json.output@    },@@@",
@@ -95,7 +95,7 @@
       "@@@STEP_LOG_LINE@json.output@  \"step_text\": \"Some step text\"@@@",
       "@@@STEP_LOG_LINE@json.output@}@@@",
       "@@@STEP_LOG_END@json.output@@@",
-      "@@@SET_BUILD_PROPERTY@got_revision@\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"@@@",
+      "@@@SET_BUILD_PROPERTY@got_revision@\"acd0dbe7aa79f567dca274c02470e1319f739b36\"@@@",
       "@@@SET_BUILD_PROPERTY@got_revision_cp@\"refs/heads/main@{#170242}\"@@@"
     ]
   },
@@ -153,7 +153,7 @@
     "cwd": "[CACHE]/builder/src",
     "env": {
       "CHROME_HEADLESS": "1",
-      "DEPOT_TOOLS_REPORT_BUILD": "libyuv/ci/iOS Release/8945511751514863184",
+      "DEPOT_TOOLS_REPORT_BUILD": "libyuv/ci/iOS ARM64 Debug/8945511751514863184",
       "GYP_DEFINES": "clang=1",
       "MAC_TOOLCHAIN_INSTALLER": "[START_DIR]/mac_toolchain"
     },
@@ -298,7 +298,7 @@
       "ensure-directory",
       "--mode",
       "0o777",
-      "[CACHE]/builder/src/out/9437-iOS_Release"
+      "[CACHE]/builder/src/out/6520-iOS_ARM64_Debug"
     ],
     "infra_step": true,
     "luci_context": {
@@ -324,7 +324,7 @@
       "/path/to/tmp/json",
       "copy",
       "This file exists while a build compiles and is removed at the end of\ncompilation. If the next build finds that the file exists prior to\ncompilation, it will wipe the output directory.\n\nSee https://crbug.com/959436 for more context.\n",
-      "[CACHE]/builder/src/out/9437-iOS_Release/CR_COMPILE_GUARD.txt"
+      "[CACHE]/builder/src/out/6520-iOS_ARM64_Debug/CR_COMPILE_GUARD.txt"
     ],
     "infra_step": true,
     "luci_context": {
@@ -358,7 +358,7 @@
       "/path/to/tmp/json",
       "copy",
       "siso",
-      "[CACHE]/builder/src/out/9437-iOS_Release/LAST_BUILD_SYSTEM.txt"
+      "[CACHE]/builder/src/out/6520-iOS_ARM64_Debug/LAST_BUILD_SYSTEM.txt"
     ],
     "infra_step": true,
     "luci_context": {
@@ -385,8 +385,8 @@
       "RECIPE_REPO[depot_tools]/gn.py",
       "--root=[CACHE]/builder/src",
       "gen",
-      "[CACHE]/builder/src/out/9437-iOS_Release",
-      "--args=is_clang=true ios_enable_code_signing=false target_environment=\"simulator\" target_os=\"ios\" use_siso=true is_debug=false target_cpu=\"arm\" use_remoteexec=true"
+      "[CACHE]/builder/src/out/6520-iOS_ARM64_Debug",
+      "--args=is_clang=true ios_enable_code_signing=false target_environment=\"simulator\" target_os=\"ios\" is_component_build=false use_siso=true is_debug=true target_cpu=\"arm64\" use_remoteexec=true"
     ],
     "cwd": "[CACHE]/builder/src",
     "env": {
@@ -474,7 +474,7 @@
       "-failure_summary",
       "/path/to/tmp/",
       "-C",
-      "[CACHE]/builder/src/out/9437-iOS_Release"
+      "[CACHE]/builder/src/out/6520-iOS_ARM64_Debug"
     ],
     "cwd": "[CACHE]/builder/src",
     "env": {
@@ -514,7 +514,7 @@
       "--json-output",
       "/path/to/tmp/json",
       "copy",
-      "[CACHE]/builder/src/out/9437-iOS_Release/.ninja_log",
+      "[CACHE]/builder/src/out/6520-iOS_ARM64_Debug/.ninja_log",
       "/path/to/tmp/"
     ],
     "cwd": "[CACHE]/builder/src",
@@ -641,7 +641,7 @@
       "--reapi_instance",
       "default_instance",
       "-C",
-      "[CACHE]/builder/src/out/9437-iOS_Release",
+      "[CACHE]/builder/src/out/6520-iOS_ARM64_Debug",
       "-d",
       "explain",
       "-n"
@@ -683,7 +683,7 @@
       "--json-output",
       "/path/to/tmp/json",
       "remove",
-      "[CACHE]/builder/src/out/9437-iOS_Release/CR_COMPILE_GUARD.txt"
+      "[CACHE]/builder/src/out/6520-iOS_ARM64_Debug/CR_COMPILE_GUARD.txt"
     ],
     "infra_step": true,
     "luci_context": {

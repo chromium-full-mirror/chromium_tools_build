@@ -7,7 +7,6 @@ Recipe for building and running tests for Libyuv stand-alone.
 """
 
 from recipe_engine import post_process
-from recipe_engine.engine_types import freeze  # noqa: F401
 from PB.go.chromium.org.luci.buildbucket.proto import common as common_pb
 from RECIPE_MODULES.build.libyuv import builders
 
@@ -19,39 +18,23 @@ from recipe_engine.recipe_test_api import RecipeTestApi
 from RECIPE_MODULES.build import (
   builder_group,
   chromium,
-  chromium_android,
   chromium_tests_builder_config,
   libyuv,
   siso,
 )
-from RECIPE_MODULES.depot_tools import bot_update, gclient, tryserver
 from RECIPE_MODULES.recipe_engine import (
   buildbucket,
-  context,
-  path,
   platform,
   properties,
-  step,
 )
 
 
 @dataclass
 class DEPS(RecipeScriptApi):
-  bot_update: bot_update.API
-  buildbucket: buildbucket.API
-  builder_group: builder_group.API
   chromium: chromium.API
-  chromium_android: chromium_android.API
   chromium_tests_builder_config: chromium_tests_builder_config.API
-  context: context.API
-  gclient: gclient.API
   libyuv: libyuv.API
-  path: path.API
-  platform: platform.API
-  properties: properties.API
   siso: siso.API
-  step: step.API
-  tryserver: tryserver.API
 
 
 @dataclass
@@ -76,25 +59,17 @@ def RunSteps(api: DEPS):
   build_dir = api.chromium.default_build_dir(source_dir)
   api.chromium.runhooks(source_dir, build_dir)
 
-  if libyuv.should_build:
-    with libyuv.ensure_sdk(), api.chromium.guard_compile(build_dir):
-      api.chromium.c.gn_args.append('use_siso=true')
-      api.chromium.run_gn(
-        source_dir, build_dir, use_remoteexec=libyuv.should_use_remoteexec
-      )
-      raw_result = api.chromium.compile(source_dir, build_dir)
-      if raw_result.status != common_pb.SUCCESS:
-        return raw_result
-    if libyuv.should_upload_build:
-      libyuv.package_build(source_dir)
-
-  if libyuv.should_download_build:
-    libyuv.extract_build(source_dir, build_dir)
+  with libyuv.ensure_sdk(), api.chromium.guard_compile(build_dir):
+    api.chromium.c.gn_args.append('use_siso=true')
+    api.chromium.run_gn(
+      source_dir, build_dir, use_remoteexec=libyuv.should_use_remoteexec
+    )
+    raw_result = api.chromium.compile(source_dir, build_dir)
+    if raw_result.status != common_pb.SUCCESS:
+      return raw_result
 
   if libyuv.should_test:
     libyuv.runtests(build_dir)
-
-  libyuv.maybe_trigger()
 
 
 def _sanitize_nonalpha(text):
@@ -107,7 +82,6 @@ def GenTests(api: TEST_DEPS):
     bot_config = builders.BUILDERS_DB.builders_by_group[builder_group][
       buildername
     ]
-    bot_type = bot_config.bot_type
 
     chromium_kwargs = bot_config.chromium_config_kwargs
     test = api.test(
@@ -149,12 +123,6 @@ def GenTests(api: TEST_DEPS):
       bot_config.simulation_platform, chromium_kwargs.get('TARGET_BITS', 64)
     )
 
-    if bot_config.parent_buildername:
-      test += api.properties(parent_buildername=bot_config.parent_buildername)
-
-    if bot_type == 'tester':
-      test += api.properties(parent_got_revision=revision)
-
     test += api.properties(buildnumber=1337)
     return test
 
@@ -174,13 +142,7 @@ def GenTests(api: TEST_DEPS):
     builder_group, 'Android Debug', revision=None, suffix='_forced'
   )
   yield generate_builder(
-    builder_group,
-    'Android Tester ARM32 Debug (Nexus 5X)',
-    revision=None,
-    suffix='_forced_invalid',
-  ) + api.expect_status('FAILURE')
-  yield generate_builder(
-    builder_group, 'iOS Debug', revision=None, suffix='_forced'
+    builder_group, 'iOS ARM64 Debug', revision=None, suffix='_forced'
   )
 
   yield generate_builder(
