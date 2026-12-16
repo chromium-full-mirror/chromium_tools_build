@@ -23,6 +23,7 @@ from RECIPE_MODULES.recipe_engine import (
   buildbucket,
   cipd,
   context,
+  defer,
   file,
   json,
   path,
@@ -39,6 +40,7 @@ class DEPS(RecipeScriptApi):
   chromium_checkout: chromium_checkout.API
   cipd: cipd.API
   context: context.API
+  defer: defer.API
   file: file.API
   gclient: gclient.API
   json: json.API
@@ -105,26 +107,47 @@ def RunSteps(api: DEPS, properties):
     )
     package_dict[key_tuple].append(package)
 
-  for key_tuple, packages in package_dict.items():
-    channel, target_os, target_arch = key_tuple
-    step_name = 'Process %s channel for %s %s' % (
-      channel,
-      target_os,
-      target_arch,
-    )
-    with api.step.nest(step_name) as p_step:
-      p_step.logs['packages'] = '%r' % packages
-      result = _process_packages(
-        api,
-        temp_cmdline_tools,
-        source_dir,
-        packages,
+  with api.defer.context() as defer_ctx:
+    for key_tuple, packages in package_dict.items():
+      channel, target_os, target_arch = key_tuple
+      step_name = 'Process %s channel for %s %s' % (
         channel,
         target_os,
         target_arch,
       )
-      if result:
-        return result
+      with api.step.nest(step_name) as p_step:
+        p_step.logs['packages'] = '%r' % packages
+        result = _process_packages(
+          api,
+          temp_cmdline_tools,
+          source_dir,
+          packages,
+          channel,
+          target_os,
+          target_arch,
+          defer_ctx,
+        )
+        if result:
+          return result
+
+
+def _find_version_tag_mismatch(
+  api: DEPS, pin: cipd.API.Pin, package_version: str | None
+) -> str | None:
+  """Returns an error if version:<package_version> maps to another instance."""
+  if not package_version:
+    return None
+  version_tag = f'version:{package_version}'
+  existing = api.cipd.search(pin.package, version_tag)
+  other_ids = sorted(
+    {p.instance_id for p in existing if p.instance_id != pin.instance_id}
+  )
+  if not other_ids:
+    return None
+  return (
+    f'{pin.package} ({version_tag}): built {pin.instance_id}, '
+    f'other tagged instance(s): {", ".join(other_ids)}'
+  )
 
 
 def _process_packages(
@@ -135,6 +158,7 @@ def _process_packages(
   channel,
   target_os,
   target_arch,
+  defer_ctx,
 ):
   """Process packages from a given list.
 
@@ -151,6 +175,7 @@ def _process_packages(
     channel - The channel of the packages, i.e. STABLE, BETA, DEV, CANARY.
     target_os - The target os for the packages, i.e. linux, mac, windows.
     target_arch - The target arch for the packages, i.e. x86_64, arm64.
+    defer_ctx - DeferContext collecting per-package tag mismatch failures.
   """
   # Setup the extra environment variables for sdkmanager
   env = {
@@ -242,7 +267,24 @@ def _process_packages(
         # Also publish a per-version ref so ${platform}/${os} DEPS pins resolve
         # to a single instance (a version tag can match multiple instances).
         refs.append('version_%s' % package_version)
-      api.cipd.create_from_yaml(cipd_yaml, tags=tags, refs=refs)
+      # Build before registering so we can refuse to attach version:<v> when a
+      # different CIPD instance already carries that tag.
+      pkg_dir = api.path.mkdtemp('cipd')
+      pkg_file = pkg_dir.joinpath('package.cipd')
+      try:
+        pin = api.cipd.build_from_yaml(cipd_yaml, pkg_file)
+        mismatch = _find_version_tag_mismatch(api, pin, package_version)
+        if mismatch:
+          defer_ctx(
+            api.step.empty,
+            'version tag mismatch',
+            status=api.step.FAILURE,
+            step_text=mismatch,
+          )
+        else:
+          api.cipd.register(pin.package, pkg_file, refs=refs, tags=tags)
+      finally:
+        api.file.rmtree('remove package archive', pkg_dir)
 
       # Uninstall again to avoid space issue.
       with api.context(env=env):
@@ -409,20 +451,40 @@ def GenTests(api: TEST_DEPS):
       post_process.MustRun,
       'Process STABLE channel for linux x86_64.emulator.install',
     ),
+    api.step_data(
+      'Process STABLE channel for linux x86_64.emulator.'
+      'cipd search emulator.yaml version:29.0.11',
+      api.cipd.example_search('emulator.yaml', []),
+    ),
     api.post_process(
       post_process.MustRun,
-      'Process STABLE channel for linux x86_64.emulator.create emulator.yaml',
+      'Process STABLE channel for linux x86_64.emulator.build emulator.yaml',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process STABLE channel for linux x86_64.emulator.register emulator.yaml',
     ),
     api.post_process(
       post_process.StepCommandContains,
-      'Process STABLE channel for linux x86_64.emulator.create emulator.yaml',
+      'Process STABLE channel for linux x86_64.emulator.register emulator.yaml',
       ['-ref', 'version_29.0.11'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'Process STABLE channel for linux x86_64.emulator.register emulator.yaml',
+      ['-tag', 'version:29.0.11'],
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process STABLE channel for linux x86_64.emulator.remove package archive',
     ),
     api.post_process(
       post_process.MustRun,
       'Process STABLE channel for linux x86_64.emulator.remove',
     ),
     package_version_beta_steps(),
+    # Default search returns the same instance ID as build_from_yaml, verifying
+    # idempotent re-registration when the digest is unchanged.
     api.post_process(
       post_process.MustRun,
       'Process BETA channel for linux x86_64.emulator.cleanup',
@@ -433,13 +495,22 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(
       post_process.MustRun,
-      'Process BETA channel for linux x86_64.emulator.create emulator.yaml',
+      'Process BETA channel for linux x86_64.emulator.register emulator.yaml',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process BETA channel for linux x86_64.emulator.remove package archive',
     ),
     api.post_process(
       post_process.MustRun,
       'Process BETA channel for linux x86_64.emulator.remove',
     ),
     package_version_canary_steps(),
+    api.step_data(
+      'Process CANARY channel for mac arm64.emulator.'
+      'cipd search emulator.yaml version:32.0.15',
+      api.cipd.example_search('emulator.yaml', []),
+    ),
     api.post_process(
       post_process.MustRun,
       'Process CANARY channel for mac arm64.emulator.cleanup',
@@ -450,7 +521,11 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(
       post_process.MustRun,
-      'Process CANARY channel for mac arm64.emulator.create emulator.yaml',
+      'Process CANARY channel for mac arm64.emulator.register emulator.yaml',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process CANARY channel for mac arm64.emulator.remove package archive',
     ),
     api.post_process(
       post_process.MustRun,
@@ -528,6 +603,206 @@ def GenTests(api: TEST_DEPS):
     api.expect_status('INFRA_FAILURE'),
     api.post_process(
       post_process.SummaryMarkdownRE, 'Unable to find yaml file'
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'version-tag-mismatch-continues',
+    api.buildbucket.ci_build(
+      project='chromium',
+      git_repo='https://chromium.googlesource.com/chromium/src',
+      builder='android-sdk-packager',
+    ),
+    api.properties(
+      packages=[
+        {
+          'sdk_package_name': 'cmdline-tools/latest',
+          'cipd_yaml': 'third_party/android_sdk/public/cmdline-tools.yaml',
+        },
+        {
+          'sdk_package_name': 'emulator',
+          'cipd_yaml': 'third_party/android_sdk/public/emulator.yaml',
+        },
+        {
+          'sdk_package_name': 'emulator',
+          'cipd_yaml': 'third_party/android_sdk/public/mac/emulator.yaml',
+          'sdk_channel': 'CANARY',
+          'target_os': 'mac',
+          'target_arch': 'arm64',
+        },
+      ]
+    ),
+    api.path.exists(
+      api.path.checkout_dir.joinpath(
+        'third_party',
+        'android_sdk',
+        'public',
+        'cmdline-tools',
+        'latest',
+        'bin',
+        'android',
+      ),
+      api.path.checkout_dir.joinpath(
+        'third_party', 'android_sdk', 'public', 'cmdline-tools.yaml'
+      ),
+      api.path.checkout_dir.joinpath(
+        'third_party', 'android_sdk', 'public', 'emulator.yaml'
+      ),
+      api.path.checkout_dir.joinpath(
+        'third_party', 'android_sdk', 'public', 'mac', 'emulator.yaml'
+      ),
+    ),
+    api.override_step_data(
+      'Process STABLE channel for linux x86_64.package versions.parse',
+      api.json.output(
+        {
+          'available': [
+            {
+              'name': 'cmdline-tools/latest',
+              'version': '24.0.0',
+            },
+            {
+              'name': 'emulator',
+              'version': '29.0.11',
+            },
+          ],
+          'installed': [],
+        }
+      ),
+    ),
+    # Single mismatching existing instance.
+    api.step_data(
+      'Process STABLE channel for linux x86_64.cmdline-tools/latest.'
+      'cipd search cmdline-tools.yaml version:24.0.0',
+      api.cipd.example_search('cmdline-tools.yaml', ['old-instance']),
+    ),
+    # Same-group sibling is new and must still register.
+    api.step_data(
+      'Process STABLE channel for linux x86_64.emulator.'
+      'cipd search emulator.yaml version:29.0.11',
+      api.cipd.example_search('emulator.yaml', []),
+    ),
+    package_version_canary_steps(),
+    # Pre-existing duplicate tag (built instance plus a stale one) also skips.
+    api.step_data(
+      'Process CANARY channel for mac arm64.emulator.'
+      'cipd search emulator.yaml version:32.0.15',
+      api.cipd.example_search(
+        'emulator.yaml',
+        ['40-chars-fake-of-the-package-instance_id', 'stale-instance'],
+      ),
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'Process STABLE channel for linux x86_64.cmdline-tools/latest.'
+      'register cmdline-tools.yaml',
+    ),
+    api.post_process(
+      post_process.StepFailure,
+      'Process STABLE channel for linux x86_64.cmdline-tools/latest.'
+      'version tag mismatch',
+    ),
+    api.post_process(
+      post_process.StepTextContains,
+      'Process STABLE channel for linux x86_64.cmdline-tools/latest.'
+      'version tag mismatch',
+      [
+        'cmdline-tools.yaml (version:24.0.0)',
+        '40-chars-fake-of-the-package-instance_id',
+        'resolved-instance_id-of-old-instance----',
+      ],
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process STABLE channel for linux x86_64.cmdline-tools/latest.'
+      'remove package archive',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process STABLE channel for linux x86_64.cmdline-tools/latest.remove',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process STABLE channel for linux x86_64.emulator.register emulator.yaml',
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'Process CANARY channel for mac arm64.emulator.register emulator.yaml',
+    ),
+    api.post_process(
+      post_process.StepFailure,
+      'Process CANARY channel for mac arm64.emulator.version tag mismatch',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process CANARY channel for mac arm64.emulator.remove package archive',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process CANARY channel for mac arm64.emulator.remove',
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(
+      post_process.SummaryMarkdownRE,
+      r'STABLE channel for linux x86_64\.cmdline-tools/latest\.'
+      r'version tag mismatch',
+    ),
+    api.post_process(
+      post_process.SummaryMarkdownRE,
+      r'CANARY channel for mac arm64\.emulator\.version tag mismatch',
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'no-package-version',
+    api.buildbucket.ci_build(
+      project='chromium',
+      git_repo='https://chromium.googlesource.com/chromium/src',
+      builder='android-sdk-packager',
+    ),
+    api.properties(
+      packages=[
+        {
+          'sdk_package_name': 'emulator',
+          'cipd_yaml': 'third_party/android_sdk/public/emulator.yaml',
+        },
+      ]
+    ),
+    api.path.exists(
+      api.path.checkout_dir.joinpath(
+        'third_party',
+        'android_sdk',
+        'public',
+        'cmdline-tools',
+        'latest',
+        'bin',
+        'android',
+      ),
+      api.path.checkout_dir.joinpath(
+        'third_party', 'android_sdk', 'public', 'emulator.yaml'
+      ),
+    ),
+    api.override_step_data(
+      'Process STABLE channel for linux x86_64.package versions.parse',
+      api.json.output({'available': [{'name': 'other'}], 'installed': []}),
+    ),
+    api.post_process(
+      post_process.DoesNotRunRE,
+      r'.*cipd search.*',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process STABLE channel for linux x86_64.emulator.register emulator.yaml',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process STABLE channel for linux x86_64.emulator.remove package archive',
+    ),
+    api.post_process(
+      post_process.MustRun,
+      'Process STABLE channel for linux x86_64.emulator.remove',
     ),
     api.post_process(post_process.DropExpectation),
   )
