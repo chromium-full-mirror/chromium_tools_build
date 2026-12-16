@@ -52,7 +52,7 @@
         "hostname": "rdbhost"
       }
     },
-    "name": "bot_update",
+    "name": "bot_update (without patch)",
     "~followup_annotations": [
       "@@@STEP_TEXT@Some step text@@@",
       "@@@STEP_LOG_LINE@json.output@{@@@",
@@ -418,6 +418,29 @@
       }
     },
     "name": "git clean"
+  },
+  {
+    "cmd": [
+      "git",
+      "merge-base",
+      "--is-ancestor",
+      "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+      "HEAD"
+    ],
+    "cwd": "[CACHE]/builder/workdir",
+    "luci_context": {
+      "realm": {
+        "name": "project:cron"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "verify lkgr ancestry"
   },
   {
     "cmd": [],

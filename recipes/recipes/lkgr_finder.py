@@ -7,6 +7,7 @@ from recipe_engine.config import Single
 from recipe_engine.engine_types import freeze  # noqa: F401
 from recipe_engine.recipe_api import Property
 
+import re
 from dataclasses import dataclass
 
 from recipe_engine.recipe_api import RecipeScriptApi
@@ -55,6 +56,7 @@ class TEST_DEPS(RecipeTestApi):
   buildbucket: buildbucket.TEST_API
   gitiles: gitiles.TEST_API
   properties: properties.TEST_API
+  raw_io: raw_io.TEST_API
   runtime: runtime.TEST_API
 
 
@@ -89,6 +91,39 @@ PROPERTIES = {
 }
 
 
+_COMMIT_HASH_RE = re.compile(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$', re.IGNORECASE)
+
+
+def _validate_build_input(api: DEPS):
+  """Reject build inputs that could override the checked-out infra code."""
+  build_input = api.buildbucket.build.input
+  if build_input.gerrit_changes:
+    api.step.empty(
+      'invalid build input',
+      status=api.step.FAILURE,
+      step_text='lkgr_finder does not support gerrit_changes.',
+    )
+  gitiles_commit = api.buildbucket.gitiles_commit
+  if (
+    build_input.HasField('gitiles_commit')
+    or gitiles_commit.host
+    or gitiles_commit.project
+    or gitiles_commit.ref
+    or gitiles_commit.id
+  ):
+    api.step.empty(
+      'invalid build input',
+      status=api.step.FAILURE,
+      step_text='lkgr_finder does not support gitiles_commit.',
+    )
+  if api.properties.get('deps_revision_overrides'):
+    api.step.empty(
+      'invalid build input',
+      status=api.step.FAILURE,
+      step_text='lkgr_finder does not support deps_revision_overrides.',
+    )
+
+
 def RunSteps(
   api: DEPS,
   project,
@@ -109,6 +144,8 @@ def RunSteps(
       ),
     )
 
+  _validate_build_input(api)
+
   api.gclient.set_config('infra_superproject')
 
   # Projects can define revision mappings that conflict with infra revision
@@ -119,7 +156,7 @@ def RunSteps(
 
   checkout_dir = api.chromium_checkout.default_checkout_dir
   with api.context(cwd=checkout_dir):
-    api.bot_update.ensure_checkout()
+    api.bot_update.ensure_checkout(patch=False, ignore_input_commit=True)
 
   current_lkgr = api.gitiles.commit_log(
     repo, ref, step_name='read lkgr from ref'
@@ -206,9 +243,24 @@ def RunSteps(
     ref=src_ref,
   )
 
-  new_lkgr = step_result.raw_io.output_texts['lkgr_hash']
+  # The output is None if the tool didn't leave the output file behind.
+  new_lkgr = (step_result.raw_io.output_texts['lkgr_hash'] or '').strip()
   if new_lkgr and new_lkgr != current_lkgr:
+    if not _COMMIT_HASH_RE.match(new_lkgr):
+      api.step.empty(
+        'invalid lkgr hash',
+        status=api.step.FAILURE,
+        step_text=f'Invalid LKGR commit hash: {new_lkgr!r}',
+      )
     with api.context(cwd=checkout_dir / 'workdir'):
+      api.git(
+        'merge-base',
+        '--is-ancestor',
+        new_lkgr,
+        'HEAD',
+        name='verify lkgr ancestry',
+        infra_step=False,
+      )
       if api.runtime.is_experimental:
         api.step('fake lkgr push', cmd=None)
       else:
@@ -297,4 +349,82 @@ def GenTests(api: TEST_DEPS):
       ['--project-config-file'],
     ),
     api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'gerrit_changes_rejected',
+    api.buildbucket.try_build(
+      project='infra',
+      git_repo='https://chromium.googlesource.com/infra/infra',
+    ),
+    test_props(),
+    api.post_process(post_process.MustRun, 'invalid build input'),
+    api.post_process(
+      post_process.StepTextEquals,
+      'invalid build input',
+      'lkgr_finder does not support gerrit_changes.',
+    ),
+    api.post_process(post_process.DoesNotRun, 'bot_update (without patch)'),
+    api.post_process(post_process.DropExpectation),
+    api.expect_status('FAILURE'),
+  )
+
+  yield api.test(
+    'gitiles_commit_rejected',
+    api.buildbucket.ci_build(
+      project='infra',
+      git_repo='https://chromium.googlesource.com/infra/infra',
+      git_ref='refs/changes/12/12345/1',
+      revision='',
+    ),
+    test_props(),
+    api.post_process(post_process.MustRun, 'invalid build input'),
+    api.post_process(
+      post_process.StepTextEquals,
+      'invalid build input',
+      'lkgr_finder does not support gitiles_commit.',
+    ),
+    api.post_process(post_process.DoesNotRun, 'bot_update (without patch)'),
+    api.post_process(post_process.DropExpectation),
+    api.expect_status('FAILURE'),
+  )
+
+  yield api.test(
+    'deps_revision_overrides_rejected',
+    test_build('custom-lkgr-finder'),
+    test_props(deps_revision_overrides={'infra': 'refs/changes/12/12345/1'}),
+    api.post_process(post_process.MustRun, 'invalid build input'),
+    api.post_process(
+      post_process.StepTextEquals,
+      'invalid build input',
+      'lkgr_finder does not support deps_revision_overrides.',
+    ),
+    api.post_process(post_process.DoesNotRun, 'bot_update (without patch)'),
+    api.post_process(post_process.DropExpectation),
+    api.expect_status('FAILURE'),
+  )
+
+  yield api.test(
+    'invalid_lkgr_hash',
+    test_build_and_data('custom-lkgr-finder'),
+    test_props(),
+    api.step_data(
+      'calculate custom lkgr',
+      api.raw_io.output_text('refs/changes/12/12345/1', name='lkgr_hash'),
+    ),
+    api.post_process(post_process.MustRun, 'invalid lkgr hash'),
+    api.post_process(post_process.DoesNotRun, 'push lkgr to ref'),
+    api.post_process(post_process.DropExpectation),
+    api.expect_status('FAILURE'),
+  )
+
+  yield api.test(
+    'non_ancestor_lkgr',
+    test_build_and_data('custom-lkgr-finder'),
+    test_props(),
+    api.step_data('verify lkgr ancestry', retcode=1),
+    api.post_process(post_process.MustRun, 'verify lkgr ancestry'),
+    api.post_process(post_process.DoesNotRun, 'push lkgr to ref'),
+    api.post_process(post_process.DropExpectation),
+    api.expect_status('FAILURE'),
   )
