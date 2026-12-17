@@ -49,6 +49,7 @@ from RECIPE_MODULES.recipe_engine import (
   futures,
   led,
   properties,
+  raw_io,
   step,
   time,
 )
@@ -158,6 +159,7 @@ class DEPS(RecipeScriptApi):
   futures: futures.API
   gerrit: gerrit.API
   led: led.API
+  raw_io: raw_io.API
   step: step.API
   time: time.API
 
@@ -168,6 +170,7 @@ class TEST_DEPS(RecipeTestApi):
   chromium_orchestrator: chromium_orchestrator.TEST_API
   gerrit: gerrit.TEST_API
   properties: properties.TEST_API
+  raw_io: raw_io.TEST_API
   time: time.TEST_API
 
 
@@ -290,6 +293,7 @@ def _read_cq_build(api: DEPS, build_id: int) -> build_pb.Build | None:
   build = api.buildbucket.get(
     build_id,
     step_name='read CQ build',
+    url_title_fn=lambda _: None,
     fields={
       'id',
       'input.gerrit_changes',
@@ -311,7 +315,7 @@ def _read_cq_build(api: DEPS, build_id: int) -> build_pb.Build | None:
     return build
   presentation = api.step.active_result.presentation
   presentation.status = api.step.FAILURE
-  presentation.step_text = f'skipped, {reason}'
+  presentation.step_text = f'skipped CQ build {build_id}, {reason}'
   return None
 
 
@@ -452,6 +456,7 @@ def _run_runner(
   collect timed out), since the runner may still run.
   """
   for attempt in range(1, 2 + MAX_RETRIES):
+    failure_label = f'CQ build {cq_build.id}'
     try:
       if api.led.launched_by_led:
         led_result = api.chromium_orchestrator.trigger_led_recipe_bundled_build(
@@ -479,25 +484,67 @@ def _run_runner(
           ),
           inherit_buildsets=False,
           can_outlive_parent=False,
+          fields={'id'},
         )
         build_id = api.buildbucket.schedule(
           [req],
           step_name=f'trigger (attempt {attempt})',
           include_sub_invs=False,
+          url_title_fn=lambda _: None,
         )[0].id
+      failure_label = f'runner {build_id}'
 
-      result = api.buildbucket.collect_build(
-        build_id,
-        step_name=f'collect (attempt {attempt})',
-        # The runner's builder config enforces its timeouts; pass our
-        # execution_timeout to override collect_build's 1h default.
+      # Use raw `bb collect` instead of `api.buildbucket.collect_build()` to
+      # avoid its 3-step nest/wait/get overhead under BuildStepsMaxBytes.
+      collect_res = api.step(
+        f'collect (attempt {attempt})',
+        [
+          'bb',
+          'collect',
+          '-host',
+          api.buildbucket.host,
+          '-interval',
+          '60s',
+          '-json',
+          '-fields',
+          'id,output.properties,status,status_details',
+          str(build_id),
+        ],
+        infra_step=True,
+        stdout=api.raw_io.output_text(),
+        # The runner's builder config enforces its timeouts; bound the step to
+        # our build's execution_timeout.
         timeout=api.buildbucket.build.execution_timeout.seconds or None,
         cost=ResourceCost.zero(),
-        fields={'id', 'output.properties', 'status', 'status_details'},
+        step_test_data=lambda bid=build_id: (
+          api.raw_io.test_api.stream_output_text(
+            json.dumps({'id': str(bid), 'status': 'SUCCESS'})
+          )
+        ),
       )
     except api.step.StepFailure as e:
       if e.was_cancelled:
         raise
+      presentation = api.step.active_result.presentation
+      presentation.status = api.step.EXCEPTION
+      presentation.step_text = '<br>'.join(
+        filter(None, (failure_label, presentation.step_text))
+      )
+      return None
+    raw_stdout = collect_res.stdout or ''
+    try:
+      parsed = json.loads(raw_stdout)
+      if not isinstance(parsed, dict):
+        raise ValueError('expected JSON object')
+      result = json_format.ParseDict(
+        parsed, build_pb.Build(), ignore_unknown_fields=True
+      )
+    except (ValueError, json_format.ParseError):
+      collect_res.presentation.status = api.step.EXCEPTION
+      collect_res.presentation.step_text = (
+        f'unexpected bb collect output for runner {build_id}'
+      )
+      collect_res.presentation.logs['stdout'] = raw_stdout
       return None
     if (
       result.status != common_pb.INFRA_FAILURE
@@ -604,28 +651,31 @@ def _run_runners(
       os_pool = platforms[builder]
       active_os[os_pool] = active_os.get(os_pool, 0) + 1
       try:
-        with api.step.nest(f'trigger {builder} ({cq_build.id})'):
-          try:
-            full_build = _read_cq_build(api, cq_build.id)
-          except api.step.StepFailure as e:
-            if e.was_cancelled:
-              raise
-            api.step.active_result.presentation.status = api.step.EXCEPTION
-            read_errors.append(cq_build.id)
-            continue
-          if full_build is None:
-            skipped.append(cq_build.id)
-            builder_skips[builder] = builder_skips.get(builder, 0) + 1
-            if builder_skips[builder] == MAX_BUILDER_SKIPS:
-              disabled_builders.append(builder)
-              queued[:] = [b for b in queued if b.builder.builder != builder]
-            continue
-          builder_skips.pop(builder, None)
-          # Spawn so the recipe test simulator yields to the other workers
-          # while this runner is in flight.
-          results[cq_build.id] = api.futures.spawn(
-            _run_runner, api, full_build, cq_build.id in submitted_ids, deadline
-          ).result()
+        try:
+          full_build = _read_cq_build(api, cq_build.id)
+        except api.step.StepFailure as e:
+          if e.was_cancelled:
+            raise
+          presentation = api.step.active_result.presentation
+          presentation.status = api.step.EXCEPTION
+          presentation.step_text = '<br>'.join(
+            filter(None, (f'CQ build {cq_build.id}', presentation.step_text))
+          )
+          read_errors.append(cq_build.id)
+          continue
+        if full_build is None:
+          skipped.append(cq_build.id)
+          builder_skips[builder] = builder_skips.get(builder, 0) + 1
+          if builder_skips[builder] == MAX_BUILDER_SKIPS:
+            disabled_builders.append(builder)
+            queued[:] = [b for b in queued if b.builder.builder != builder]
+          continue
+        builder_skips.pop(builder, None)
+        # Spawn so the recipe test simulator yields to the other workers
+        # while this runner is in flight.
+        results[cq_build.id] = api.futures.spawn(
+          _run_runner, api, full_build, cq_build.id in submitted_ids, deadline
+        ).result()
       finally:
         active_os[os_pool] -= 1
 
@@ -802,30 +852,40 @@ def GenTests(api: TEST_DEPS):
       builds, step_name=find_step
     )
 
-  def read(*builds):
+  def step_n(name, index):
+    return name if index == 1 else f'{name} ({index})'
+
+  def read(*builds, start=1):
     return sum(
       (
-        api.buildbucket.simulated_get(
-          b, step_name=f'trigger {b.builder.builder} ({b.id}).read CQ build'
-        )
-        for b in builds
+        api.buildbucket.simulated_get(b, step_name=step_n('read CQ build', i))
+        for i, b in enumerate(builds, start)
       ),
       api.empty_test_data(),
     )
 
-  def read_error(*builds):
+  unavailable_error = builds_service_pb.BatchResponse(
+    responses=[dict(error=dict(code=14, message='unavailable'))]
+  )
+
+  def read_error(count=1, *, start=1):
     return sum(
       (
         # Any batch response simulator works, the get is a batch request.
         api.buildbucket.simulated_batch_search_output(
-          builds_service_pb.BatchResponse(
-            responses=[dict(error=dict(code=14, message='unavailable'))]
-          ),
-          step_name=f'trigger {b.builder.builder} ({b.id}).read CQ build',
+          unavailable_error,
+          step_name=step_n('read CQ build', i),
         )
-        for b in builds
+        for i in range(start, start + count)
       ),
       api.empty_test_data(),
+    )
+
+  def collect_output(step_name, build, **kwargs):
+    return api.step_data(
+      step_name,
+      api.raw_io.stream_output_text(json_format.MessageToJson(build)),
+      **kwargs,
     )
 
   def covered(builds):
@@ -874,6 +934,22 @@ def GenTests(api: TEST_DEPS):
     ordered = sorted(launched, key=lambda r: int(r['runner_build_id']))
     check([r['cq_builder'] for r in ordered] == builders)
 
+  def read_build_ids(steps):
+    return [
+      int(json.loads(s.logs['request'])['requests'][0]['getBuild']['id'])
+      for name, s in steps.items()
+      if name == 'read CQ build' or name.startswith('read CQ build (')
+    ]
+
+  def check_read_ids(check, steps, expected_ids):
+    check(read_build_ids(steps) == list(expected_ids))
+
+  def check_no_read_ids(check, steps, forbidden_ids):
+    check(set(read_build_ids(steps)).isdisjoint(forbidden_ids))
+
+  def check_no_logs(check, steps, step_name):
+    check(not steps[step_name].logs)
+
   def utc_seed(*args):
     return api.time.seed(
       datetime.datetime(*args, tzinfo=datetime.timezone.utc).timestamp()
@@ -899,12 +975,13 @@ def GenTests(api: TEST_DEPS):
     cq_build(8, 'mac-rel', change=1004, patchset=1),
     cq_build(5, 'mac-rel', changes=2),
   ]
+  basic_by_id = {b.id: b for b in win_builds + mac_builds}
   yield api.test(
     'basic',
     trigger_build,
     search(win_builds + mac_builds),
     # 7 (older build of a patchset), 9 (covered) and 5 (two CLs) aren't read.
-    read(*(b for b in win_builds + mac_builds if b.id not in (7, 9, 5))),
+    read(*(basic_by_id[i] for i in (1, 8, 4, 3, 2, 6))),
     covered([covered_runner(900, 9)]),
     api.override_step_data(
       'gerrit find submitted CLs',
@@ -925,26 +1002,25 @@ def GenTests(api: TEST_DEPS):
         ]
       ),
     ),
-    api.buildbucket.simulated_collect_output(
-      [
-        api.buildbucket.ci_build_message(
-          build_id=8922054662172514000, status='INFRA_FAILURE'
-        )
-      ],
-      step_name='trigger win-rel (1).collect (attempt 1)',
+    collect_output(
+      'collect (attempt 1)',
+      api.buildbucket.ci_build_message(
+        build_id=8922054662172514000, status='INFRA_FAILURE'
+      ),
     ),
     # A runner with false acceptances still counts as launched.
-    api.buildbucket.simulated_collect_output(
-      [
-        api.buildbucket.ci_build_message(
-          build_id=8922054662172514003, status='FAILURE'
-        )
-      ],
-      step_name='trigger mac-rel (4).collect (attempt 1)',
+    collect_output(
+      'collect (attempt 1) (3)',
+      api.buildbucket.ci_build_message(
+        build_id=8922054662172514003, status='FAILURE'
+      ),
     ),
+    api.post_check(post_process.DoesNotRun, 'collect (attempt 2) (2)'),
+    api.post_check(post_process.DoesNotHaveLinkRE, 'read CQ build', r'.*'),
     api.post_check(
-      post_process.DoesNotRun, 'trigger mac-rel (4).collect (attempt 2)'
+      post_process.DoesNotHaveLinkRE, 'trigger (attempt 1)', r'.*'
     ),
+    api.post_check(check_no_logs, 'collect (attempt 1)'),
     api.post_check(check_predicate_builders, ['']),
     api.post_check(check_covered_statuses, ['SUCCESS', 'FAILURE']),
     # One sample build per builder for the 6 uncovered patchsets.
@@ -967,16 +1043,14 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_check(
       post_process.StepTextEquals,
-      'trigger win-rel (2).read CQ build',
-      'skipped, missing rts_complement',
+      'read CQ build (5)',
+      'skipped CQ build 2, missing rts_complement',
     ),
-    api.post_check(
-      post_process.StepFailure, 'trigger win-rel (2).read CQ build'
-    ),
+    api.post_check(post_process.StepFailure, 'read CQ build (5)'),
     api.post_check(
       post_process.StepTextEquals,
-      'trigger win-rel (3).read CQ build',
-      'skipped, rts_evaluation_status: ERROR',
+      'read CQ build (4)',
+      'skipped CQ build 3, rts_evaluation_status: ERROR',
     ),
     api.post_check(
       post_process.PropertyEquals,
@@ -1010,9 +1084,10 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_check(
       post_process.LogContains,
-      'trigger win-rel (1).trigger (attempt 1)',
+      'trigger (attempt 1)',
       'request',
       [
+        '"fields": "id"',
         '"key": "rts_complement_cq_build_id"',
         '"value": "1"',
         '"key": "rts_complement_submitted"',
@@ -1064,6 +1139,34 @@ def GenTests(api: TEST_DEPS):
       1,
     )
   ]
+  per_os_launch_order = [
+    # Wave 1.
+    'android-arm-rel',
+    'android-arm64-rel',
+    'custom-try-rel',
+    'fuchsia-x64-cast-receiver-rel',
+    'ios-simulator',
+    'linux-a-rel',
+    'linux-b-rel',
+    'linux-c-rel',
+    'linux-chromeos-rel',
+    'mac-a-rel',
+    'mac-b-rel',
+    'mac-c-rel',
+    'other-a-rel',
+    'other-b-rel',
+    'win-a-rel',
+    'win-b-rel',
+    # Wave 2.
+    'android-x86-rel',
+    'win-c-rel',
+    'linux-d-rel',
+    'win-d-rel',
+    'mac-d-rel',
+    'other-c-rel',
+    'win-e-rel',
+  ]
+  per_os_by_builder = {b.builder.builder: b for b in per_os_builds}
   yield api.test(
     'per_os_cap',
     trigger_build,
@@ -1071,37 +1174,8 @@ def GenTests(api: TEST_DEPS):
     api.buildbucket.simulated_get_multi(
       per_os_builds, step_name='read builder platforms'
     ),
-    read(*per_os_builds),
-    api.post_check(
-      check_launch_order,
-      [
-        # Wave 1.
-        'android-arm-rel',
-        'android-arm64-rel',
-        'custom-try-rel',
-        'fuchsia-x64-cast-receiver-rel',
-        'ios-simulator',
-        'linux-a-rel',
-        'linux-b-rel',
-        'linux-c-rel',
-        'linux-chromeos-rel',
-        'mac-a-rel',
-        'mac-b-rel',
-        'mac-c-rel',
-        'other-a-rel',
-        'other-b-rel',
-        'win-a-rel',
-        'win-b-rel',
-        # Wave 2.
-        'android-x86-rel',
-        'win-c-rel',
-        'linux-d-rel',
-        'win-d-rel',
-        'mac-d-rel',
-        'other-c-rel',
-        'win-e-rel',
-      ],
-    ),
+    read(*(per_os_by_builder[name] for name in per_os_launch_order)),
+    api.post_check(check_launch_order, per_os_launch_order),
     api.post_process(post_process.DropExpectation),
   )
 
@@ -1138,13 +1212,11 @@ def GenTests(api: TEST_DEPS):
     api.time.step(1500),
     search([cq_build(1), cq_build(2), cq_build(3)]),
     read(cq_build(3)),
-    api.buildbucket.simulated_collect_output(
-      [
-        api.buildbucket.ci_build_message(
-          build_id=8922054662172514000, status='INFRA_FAILURE'
-        )
-      ],
-      step_name='trigger win-rel (3).collect (attempt 1)',
+    collect_output(
+      'collect (attempt 1)',
+      api.buildbucket.ci_build_message(
+        build_id=8922054662172514000, status='INFRA_FAILURE'
+      ),
     ),
     api.post_check(post_process.StepFailure, find_step),
     api.post_check(
@@ -1155,12 +1227,9 @@ def GenTests(api: TEST_DEPS):
     api.post_check(
       post_process.StepCommandContains, 'find covered CQ builds', ['-n', '3']
     ),
-    api.post_check(
-      post_process.DoesNotRun, 'trigger win-rel (1).read CQ build'
-    ),
-    api.post_check(
-      post_process.DoesNotRun, 'trigger win-rel (2).read CQ build'
-    ),
+    api.post_check(post_process.DoesNotRun, 'read CQ build (2)'),
+    api.post_check(post_process.DoesNotRun, 'collect (attempt 2)'),
+    api.post_check(check_read_ids, [3]),
     api.post_check(
       post_process.SummaryMarkdown,
       'CQ builds queued: 3 (last 24h)\n\n'
@@ -1295,12 +1364,11 @@ def GenTests(api: TEST_DEPS):
       search(overnight_builds),
       read(*overnight_builds[:launched_count]),
       api.post_check(check_create_time, start_time, end_time),
-      *(
-        api.post_check(
-          post_process.DoesNotRun,
-          f'trigger {b.builder.builder} ({b.id}).read CQ build',
-        )
-        for b in overnight_builds[launched_count:]
+      api.post_check(
+        post_process.DoesNotRun, step_n('read CQ build', launched_count + 1)
+      ),
+      api.post_check(
+        check_read_ids, [b.id for b in overnight_builds[:launched_count]]
       ),
       api.post_check(
         post_process.SummaryMarkdown,
@@ -1367,14 +1435,12 @@ def GenTests(api: TEST_DEPS):
     api.properties(InputProperties(builders=['win-rel'])),
     search([cq_build(1), cq_build(2)]),
     read(cq_build(1)),
-    read_error(cq_build(2)),
-    api.post_check(
-      post_process.StepException, 'trigger win-rel (2).read CQ build'
-    ),
+    read_error(start=2),
+    api.post_check(post_process.StepException, 'read CQ build (2)'),
     api.post_check(
       post_process.StepTextContains,
-      'trigger win-rel (2).read CQ build',
-      ['Status code: 14', 'Message: unavailable'],
+      'read CQ build (2)',
+      ['CQ build 2', 'Status code: 14', 'Message: unavailable'],
     ),
     api.post_check(
       post_process.SummaryMarkdown,
@@ -1397,15 +1463,11 @@ def GenTests(api: TEST_DEPS):
     trigger_build,
     api.properties(InputProperties(builders=['win-rel'])),
     search(read_cap_builds),
-    read_error(
-      *(b for b in read_cap_builds if b.id not in unattempted_read_ids)
+    read_error(MAX_READ_ERRORS),
+    api.post_check(
+      post_process.DoesNotRun, step_n('read CQ build', MAX_READ_ERRORS + 1)
     ),
-    *(
-      api.post_check(
-        post_process.DoesNotRun, f'trigger win-rel ({i}).read CQ build'
-      )
-      for i in unattempted_read_ids
-    ),
+    api.post_check(check_no_read_ids, unattempted_read_ids),
     api.post_check(
       post_process.SummaryMarkdownRE,
       rf'Runners launched: 0\n\nFailed CQ build reads: {MAX_READ_ERRORS} '
@@ -1428,17 +1490,44 @@ def GenTests(api: TEST_DEPS):
   ]
   # Build ID hash win-rel order leaves builds 2, 6, and 5 purged after 10 skips.
   purged_win_ids = (2, 6, 5)
+  skip_cap_by_id = {b.id: b for b in bad_win_builds + mixed_mac_builds}
+  skip_cap_read_order = (
+    109,
+    9,
+    105,
+    8,
+    101,
+    13,
+    115,
+    10,
+    4,
+    3,
+    11,
+    12,
+    1,
+    7,
+    107,
+    102,
+    103,
+    106,
+    104,
+    113,
+    108,
+    110,
+    114,
+    112,
+    111,
+  )
   yield api.test(
     'builder_skip_cap',
     trigger_build,
     search(bad_win_builds + mixed_mac_builds),
-    read(*mixed_mac_builds),
-    *(
-      api.post_check(
-        post_process.DoesNotRun, f'trigger win-rel ({i}).read CQ build'
-      )
-      for i in purged_win_ids
+    read(*(skip_cap_by_id[i] for i in skip_cap_read_order)),
+    api.post_check(
+      post_process.DoesNotRun,
+      step_n('read CQ build', len(skip_cap_read_order) + 1),
     ),
+    api.post_check(check_no_read_ids, purged_win_ids),
     api.post_check(
       post_process.SummaryMarkdownRE,
       r'Runners launched: 5\n\n'
@@ -1461,8 +1550,8 @@ def GenTests(api: TEST_DEPS):
     read(null_digests_build),
     api.post_check(
       post_process.StepTextEquals,
-      'trigger win-rel (1).read CQ build',
-      'skipped, missing rts_complement',
+      'read CQ build',
+      'skipped CQ build 1, missing rts_complement',
     ),
     api.post_check(
       post_process.SummaryMarkdown,
@@ -1484,50 +1573,145 @@ def GenTests(api: TEST_DEPS):
     trigger_build,
     api.properties(InputProperties(builders=['win-rel'])),
     search([cq_build(1), cq_build(2), cq_build(3), cq_build(4)]),
-    read(cq_build(1), cq_build(2), cq_build(3), cq_build(4)),
-    api.step_data(
-      'trigger win-rel (1).collect (attempt 1).wait',
+    read(cq_build(4), cq_build(3), cq_build(1), cq_build(2)),
+    # CQ build 4
+    collect_output(
+      'collect (attempt 1)',
+      build_pb.Build(
+        id=8922054662172514000,
+        status=common_pb.INFRA_FAILURE,
+        status_details=dict(timeout={}),
+      ),
+    ),
+    # CQ build 3
+    collect_output(
+      'collect (attempt 1) (2)',
+      api.buildbucket.ci_build_message(
+        build_id=8922054662172514001, status='CANCELED'
+      ),
+    ),
+    # CQ build 1
+    collect_output(
+      'collect (attempt 1) (3)',
+      build_pb.Build(id=8922054662172514002, status=common_pb.SUCCESS),
       times_out_after=6 * 3600 + 5 * 60,
     ),
+    # CQ build 2
     api.step_data(
-      'trigger win-rel (2).collect (attempt 1).wait',
+      'collect (attempt 1) (4)',
       times_out_after=19 * 3600 + 1,
     ),
-    api.buildbucket.simulated_collect_output(
-      [
-        api.buildbucket.ci_build_message(
-          build_id=8922054662172514001, status='CANCELED'
-        )
-      ],
-      step_name='trigger win-rel (3).collect (attempt 1)',
-    ),
-    api.buildbucket.simulated_collect_output(
-      [
-        build_pb.Build(
-          id=8922054662172514000,
-          status=common_pb.INFRA_FAILURE,
-          status_details=dict(timeout={}),
-        )
-      ],
-      step_name='trigger win-rel (4).collect (attempt 1)',
+    api.post_check(check_no_logs, 'collect (attempt 1) (4)'),
+    api.post_check(
+      post_process.StepTextEquals,
+      'collect (attempt 1) (4)',
+      'runner 8922054662172514003',
     ),
     api.post_check(
-      post_process.LogContains,
-      'trigger win-rel (4).collect (attempt 1).get',
-      'request',
-      ['"fields": "id,output.properties,status,statusDetails"'],
+      post_process.StepCommandContains,
+      'collect (attempt 1)',
+      ['-fields', 'id,output.properties,status,status_details'],
     ),
-    api.post_check(
-      post_process.DoesNotRun, 'trigger win-rel (3).collect (attempt 2)'
-    ),
-    api.post_check(
-      post_process.DoesNotRun, 'trigger win-rel (4).collect (attempt 2)'
-    ),
+    api.post_check(post_process.DoesNotRun, 'collect (attempt 2)'),
     api.post_check(
       post_process.SummaryMarkdown,
       'CQ builds queued: 4 (last 24h)\n\n'
       'Runners launched: 1\n\n'
       'Failed runners for CQ builds: 3 (4, 3, 2)',
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  # Malformed, non-object or unparseable JSON from `bb collect` marks that
+  # runner's step EXCEPTION, logs its stdout and records it as failed without
+  # retrying, while a sibling runner still completes.
+  for name, bad_stdout in (
+    ('collect_invalid_json', 'not json'),
+    ('collect_non_object_json', '[]'),
+    ('collect_proto_parse_error', '{"id": "not-an-int"}'),
+  ):
+    yield api.test(
+      name,
+      trigger_build,
+      api.properties(InputProperties(builders=['win-rel'])),
+      search([cq_build(1), cq_build(2)]),
+      read(cq_build(1), cq_build(2)),
+      api.step_data(
+        'collect (attempt 1)', api.raw_io.stream_output_text(bad_stdout)
+      ),
+      api.post_check(post_process.StepException, 'collect (attempt 1)'),
+      api.post_check(
+        post_process.StepTextEquals,
+        'collect (attempt 1)',
+        'unexpected bb collect output for runner 8922054662172514000',
+      ),
+      api.post_check(
+        post_process.LogEquals, 'collect (attempt 1)', 'stdout', bad_stdout
+      ),
+      api.post_check(post_process.DoesNotRun, 'trigger (attempt 2)'),
+      api.post_check(post_process.DoesNotRun, 'collect (attempt 2)'),
+      api.post_check(
+        post_process.PropertyEquals,
+        'launched_runners',
+        [
+          {
+            'cq_build_id': '2',
+            'cq_builder': 'win-rel',
+            'submitted': False,
+            'runner_build_id': '8922054662172514001',
+          },
+        ],
+      ),
+      api.post_check(
+        post_process.SummaryMarkdown,
+        'CQ builds queued: 2 (last 24h)\n\n'
+        'Runners launched: 1\n\n'
+        'Failed runners for CQ builds: 1 (1)',
+      ),
+      api.expect_status('FAILURE'),
+      api.post_process(post_process.DropExpectation),
+    )
+
+  # A failed trigger is labeled with its CQ build on each attempt, including
+  # the retry after an INFRA_FAILURE runner, and isn't collected.
+  yield api.test(
+    'trigger_failure',
+    trigger_build,
+    api.properties(InputProperties(builders=['win-rel'])),
+    search([cq_build(1), cq_build(2)]),
+    read(cq_build(1), cq_build(2)),
+    *(
+      api.buildbucket.simulated_schedule_output(
+        unavailable_error, step_name=step_name
+      )
+      for step_name in ('trigger (attempt 1)', 'trigger (attempt 2)')
+    ),
+    collect_output(
+      'collect (attempt 1)',
+      api.buildbucket.ci_build_message(
+        build_id=8922054662172514001, status='INFRA_FAILURE'
+      ),
+    ),
+    api.post_check(post_process.StepException, 'trigger (attempt 1)'),
+    api.post_check(post_process.StepException, 'trigger (attempt 2)'),
+    api.post_check(
+      post_process.StepTextContains,
+      'trigger (attempt 1)',
+      ['CQ build 1', 'Status code: 14', 'Message: unavailable'],
+    ),
+    api.post_check(
+      post_process.StepTextContains,
+      'trigger (attempt 2)',
+      ['CQ build 2', 'Status code: 14', 'Message: unavailable'],
+    ),
+    api.post_check(post_process.DoesNotRun, 'collect (attempt 1) (2)'),
+    api.post_check(post_process.DoesNotRun, 'collect (attempt 2)'),
+    api.post_check(
+      post_process.SummaryMarkdown,
+      'CQ builds queued: 2 (last 24h)\n\n'
+      'Runners launched: 0\n\n'
+      'Failed runners for CQ builds: 2 (1, 2)',
     ),
     api.expect_status('FAILURE'),
     api.post_process(post_process.DropExpectation),
@@ -1546,31 +1730,25 @@ def GenTests(api: TEST_DEPS):
     trigger_build,
     api.properties(InputProperties(builders=['win-rel'])),
     search([cq_build(1), cq_build(2), cq_build(3)]),
-    read(cq_build(1), cq_build(2), cq_build(3)),
+    read(cq_build(3), cq_build(1), cq_build(2)),
     # (1) Non-empty invalid_suites -> no retry.
-    api.buildbucket.simulated_collect_output(
-      [runner_result(8922054662172514000, invalid_suites=['browser_tests'])],
-      step_name='trigger win-rel (3).collect (attempt 1)',
+    collect_output(
+      'collect (attempt 1)',
+      runner_result(8922054662172514000, invalid_suites=['browser_tests']),
     ),
     # (2) Empty invalid_suites -> retried to SUCCESS.
-    api.buildbucket.simulated_collect_output(
-      [runner_result(8922054662172514001, invalid_suites=[])],
-      step_name='trigger win-rel (1).collect (attempt 1)',
+    collect_output(
+      'collect (attempt 1) (2)',
+      runner_result(8922054662172514001, invalid_suites=[]),
     ),
     # (3) Property absent -> retried to SUCCESS.
-    api.buildbucket.simulated_collect_output(
-      [runner_result(8922054662172514003)],
-      step_name='trigger win-rel (2).collect (attempt 1)',
+    collect_output(
+      'collect (attempt 1) (3)',
+      runner_result(8922054662172514003),
     ),
-    api.post_check(
-      post_process.DoesNotRun, 'trigger win-rel (3).collect (attempt 2)'
-    ),
-    api.post_check(
-      post_process.MustRun, 'trigger win-rel (1).collect (attempt 2)'
-    ),
-    api.post_check(
-      post_process.MustRun, 'trigger win-rel (2).collect (attempt 2)'
-    ),
+    api.post_check(post_process.MustRun, 'collect (attempt 2)'),
+    api.post_check(post_process.MustRun, 'collect (attempt 2) (2)'),
+    api.post_check(post_process.DoesNotRun, 'collect (attempt 2) (3)'),
     api.post_check(
       post_process.PropertyEquals,
       'launched_runners',
@@ -1600,14 +1778,14 @@ def GenTests(api: TEST_DEPS):
   )
 
   # A cancel stops the trigger instead of skipping the CQ build.
-  for canceled_step in ('read CQ build', 'collect (attempt 1).wait'):
+  for canceled_step in ('read CQ build', 'collect (attempt 1)'):
     yield api.test(
       f'{canceled_step.split()[0]}_canceled',
       trigger_build,
       api.properties(InputProperties(builders=['win-rel'])),
       search([cq_build(1)]),
       read(cq_build(1)),
-      api.step_data(f'trigger win-rel (1).{canceled_step}', cancel=True),
+      api.step_data(canceled_step, cancel=True),
       api.post_check(post_process.DoesNotRun, 'record launched runners'),
       api.expect_status('INFRA_FAILURE'),
       api.post_process(post_process.DropExpectation),
@@ -1650,22 +1828,20 @@ def GenTests(api: TEST_DEPS):
     api.chromium_orchestrator.override_led_get_builder(),
     search(led_builds),
     # build_limit stops before the last queued build (2) is read.
-    read(led_builds[0], led_builds[2]),
+    read(led_builds[2], led_builds[0]),
     *(
-      api.buildbucket.simulated_collect_output(
-        [
-          api.buildbucket.ci_build_message(
-            build_id=87654321, status='INFRA_FAILURE'
-          )
-        ],
-        step_name=f'trigger win-rel (1).collect (attempt {attempt})',
+      collect_output(
+        step_name,
+        api.buildbucket.ci_build_message(
+          build_id=87654321, status='INFRA_FAILURE'
+        ),
       )
-      for attempt in (1, 2)
+      for step_name in ('collect (attempt 1) (2)', 'collect (attempt 2)')
     ),
     api.post_check(check_predicate_builders, ['win-rel', 'mac-rel']),
     api.post_check(
       post_process.StepCommandContains,
-      'trigger win-rel (1).led get-builder',
+      'led get-builder',
       ['-adjust-priority', '20', f'luci.chromium.try:{RUNNER_BUILDER}'],
     ),
     api.post_check(
