@@ -11,13 +11,16 @@ from dataclasses import dataclass
 from recipe_engine.recipe_api import RecipeScriptApi
 from recipe_engine.recipe_test_api import RecipeTestApi
 
-from RECIPE_MODULES.build import avd_packager
+from RECIPE_MODULES.build import avd_packager, chromium
+from RECIPE_MODULES.depot_tools import gclient
 from RECIPE_MODULES.recipe_engine import json, properties
 
 
 @dataclass
 class DEPS(RecipeScriptApi):
   avd_packager: avd_packager.API
+  chromium: chromium.API
+  gclient: gclient.API
   json: json.API
   properties: properties.API
 
@@ -29,6 +32,8 @@ class TEST_DEPS(RecipeTestApi):
 
 
 def RunSteps(api: DEPS):
+  api.gclient.set_config('chromium')
+  api.gclient.apply_config('android')
   api.avd_packager.prepare()
   api.avd_packager.execute()
 
@@ -44,8 +49,6 @@ def GenTests(api: TEST_DEPS):
   def generate_properties(avd_configs):
     avd_packager_properties = {
       'avd_configs': avd_configs,
-      'gclient_config': 'chromium',
-      'gclient_apply_config': ['android'],
     }
     properties = {'$build/avd_packager': avd_packager_properties}
     return api.properties(**properties)

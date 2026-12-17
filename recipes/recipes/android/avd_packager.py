@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from recipe_engine.recipe_api import RecipeScriptApi
 from recipe_engine.recipe_test_api import RecipeTestApi
 
-from RECIPE_MODULES.build import avd_packager
+from RECIPE_MODULES.build import avd_packager, chromium
+from RECIPE_MODULES.depot_tools import gclient
 from RECIPE_MODULES.recipe_engine import buildbucket, json, properties
 
 
@@ -19,6 +20,8 @@ from RECIPE_MODULES.recipe_engine import buildbucket, json, properties
 class DEPS(RecipeScriptApi):
   avd_packager: avd_packager.API
   buildbucket: buildbucket.API
+  chromium: chromium.API
+  gclient: gclient.API
   json: json.API
   properties: properties.API
 
@@ -33,6 +36,8 @@ def RunSteps(api: DEPS):
   assert not api.buildbucket.build.input.gerrit_changes, (
     "CI builders must not run with gerrit_changes"
   )
+  api.gclient.set_config('chromium')
+  api.gclient.apply_config('android')
   api.avd_packager.prepare()
   api.avd_packager.execute()
 
@@ -46,8 +51,6 @@ def GenTests(api: TEST_DEPS):
           'avd_configs': [
             'some/proto/foo.textpb',
           ],
-          'gclient_config': 'chromium',
-          'gclient_apply_config': ['android'],
         },
       }
     ),

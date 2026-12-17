@@ -12,8 +12,6 @@ class AvdPackagerApi(recipe_api.RecipeApi):
   def __init__(self, properties, **kwargs):
     super().__init__(**kwargs)
 
-    self._gclient_config = properties.gclient_config
-    self._gclient_apply_config = properties.gclient_apply_config
     self._avd_configs = properties.avd_configs
 
     self._checkout_path = None
@@ -23,13 +21,8 @@ class AvdPackagerApi(recipe_api.RecipeApi):
   def prepare(self):
     """Sets up an avd packager run.
 
-    This includes:
-     * Setting up the given configs.
-     * setting up the checkout w/ bot_update
+    Callers must configure `gclient` before invoking this method.
     """
-    self.m.gclient.set_config(self._gclient_config)
-    for c in self._gclient_apply_config:
-      self.m.gclient.apply_config(c)
     self.m.chromium_checkout.ensure_checkout()
     self._checkout_path = self.m.chromium_checkout.checkout_dir
     self._chromium_src = self._checkout_path.joinpath('src')
