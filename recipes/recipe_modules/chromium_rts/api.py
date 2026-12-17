@@ -40,6 +40,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     self._experimental_model_refs: list[str] | None = None
     self._generated_experimental_model_refs: list[str] = []
     self._experimental_filter_errors: dict[str, str] = {}
+    self._experimental_generation_ran: bool = False
     self._overwritten_tests: set[str] = set()
     # Tests running the 'rts_complement' command line, i.e. the skipped tests.
     self._complement_tests: set[str] = set()
@@ -73,7 +74,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
         raise ValueError('Expected a JSON list in rts_experimental_models.json')
     except Exception as e:
       presentation = self.m.step.active_result.presentation
-      self._record_experimental_rts_failure(
+      self.record_experimental_rts_failure(
         e, 'Failed to read experimental models config', presentation
       )
       presentation.properties['rts_experimental_config_error'] = str(e)
@@ -186,7 +187,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
             )
           except self.m.step.StepFailure as e:
             presentation = self.m.step.active_result.presentation
-            self._record_experimental_rts_failure(
+            self.record_experimental_rts_failure(
               e,
               f'Failed to find experimental RTS filter files ({ref})',
               presentation,
@@ -251,7 +252,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
       presentation.properties['rts_failed'] = True
       presentation.properties['rts_failure_reason'] = str(error)
 
-  def _record_experimental_rts_failure(
+  def record_experimental_rts_failure(
     self,
     error: Exception,
     step_text_prefix: str,
@@ -273,7 +274,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     """Records a model fetch or filter-generation error."""
     presentation = self.m.step.active_result.presentation
     if is_experimental:
-      self._record_experimental_rts_failure(
+      self.record_experimental_rts_failure(
         error, step_text_prefix, presentation
       )
     else:
@@ -294,6 +295,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     """Generates RTS filter files if RTS is enabled."""
     self._generated_experimental_model_refs = []
     self._experimental_filter_errors = {}
+    self._experimental_generation_ran = False
     if not self._should_generate_filters(tests):
       return
     use_prod = self._should_use_prod_filters(tests)
@@ -365,6 +367,7 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
         ref: instance_id for ref in exp_refs if (instance_id := results[ref][0])
       }
       errors = {ref: error for ref in exp_refs if (error := results[ref][1])}
+      self._experimental_generation_ran = True
       self._generated_experimental_model_refs = [
         ref for ref in exp_refs if results[ref][1] is None
       ]
@@ -576,8 +579,8 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
   ) -> None:
     """RTS safety evaluation logic.
 
-    Evaluates the model's safety performance (test and builder recall)
-    by comparing filter files and RDB results.
+    Evaluates prod and, when enabled, experimental model safety performance
+    (test and builder recall) by comparing filter files and RDB results.
 
     Args:
       build_dir: Path to the root build directory containing generated RTS
@@ -590,13 +593,32 @@ class ChromiumRtsApi(recipe_api.RecipeApi):
     banned_suites = self._get_banned_suites()
     if banned_suites is None:
       return
-    evaluation.evaluate_rts(
+
+    prod_skipped_by_suite = evaluation.evaluate_rts(
       self,
       build_dir,
       tests,
       banned_suites,
       self._overwritten_tests,
     )
+
+    exp_refs: list[str] = []
+    if self._should_run_experimental_models():
+      exp_refs = (
+        list(self._generated_experimental_model_refs)
+        if self._experimental_generation_ran
+        else self.get_experimental_model_refs()
+      )
+    if exp_refs:
+      evaluation.evaluate_experimental_rts(
+        self,
+        build_dir,
+        tests,
+        banned_suites,
+        self._overwritten_tests,
+        exp_refs,
+        prod_skipped_by_suite=prod_skipped_by_suite,
+      )
 
   def start_evaluation(
     self,
