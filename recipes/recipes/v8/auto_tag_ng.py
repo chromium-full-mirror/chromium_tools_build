@@ -111,8 +111,14 @@ class BuildResults:
 
 
 def RunSteps(api: DEPS):
+  # This builder uses highly-privileged credentials. Never let the build
+  # request choose the revisions to check out.
+  api.v8.reject_checkout_overrides()
+
   api.gclient.set_config('v8')
-  update_result = api.v8.checkout(with_branch_heads=True)
+  update_result = api.v8.checkout(
+    with_branch_heads=True, ignore_input_commit=True
+  )
   source_dir = update_result.source_root.path
 
   with api.context(
@@ -907,4 +913,10 @@ def GenTests(api: TEST_DEPS):
     api.expect_exception('AssertionError'),
     api.post_process(DropExpectation),
     status='INFRA_FAILURE',
+  )
+
+  yield api.test(
+    'input_commit_rejected',
+    api.v8.rejected_input_commit(),
+    status='FAILURE',
   )

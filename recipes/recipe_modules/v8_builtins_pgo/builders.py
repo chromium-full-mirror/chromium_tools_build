@@ -346,6 +346,10 @@ class BaseProfileBuilder(ABC):
     solution.name = 'v8-perf'
     solution.url = V8_PERF_REPO_URL
     solution.managed = False
+    # Sync without a revision. Otherwise gclient.sync falls back to revisions
+    # from the build properties. A revision would also turn the unmanaged
+    # solution into a managed one and replace the checkout from above.
+    solution.revision = ''
     self.api.gclient(
       'setup',
       ['config', '--spec', self.api.gclient.config_to_pythonish(config)],

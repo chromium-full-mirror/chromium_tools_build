@@ -45,6 +45,7 @@ class TEST_DEPS(RecipeTestApi):
   gerrit: gerrit.TEST_API
   raw_io: raw_io.TEST_API
   url: url.TEST_API
+  v8: v8.TEST_API
 
 
 HASHTAG = 'v8-infra-update'
@@ -52,8 +53,14 @@ MAX_ACTIVE_BRANCHES = 8
 
 
 def RunSteps(api: DEPS):
+  # This builder uses highly-privileged credentials. Never let the build
+  # request choose the revisions to check out.
+  api.v8.reject_checkout_overrides()
+
   api.gclient.set_config('v8')
-  update_result = api.v8.checkout(with_branch_heads=True)
+  update_result = api.v8.checkout(
+    with_branch_heads=True, ignore_input_commit=True
+  )
 
   cls = api.gerrit.get_changes(
     'https://chromium-review.googlesource.com',
@@ -286,4 +293,10 @@ def GenTests(api: TEST_DEPS):
       'Found open CL with hashtag v8-infra-update: https://chromium-review.googlesource.com/c/123456',
     )
     + api.post_process(post_process.DropExpectation)
+  )
+
+  yield api.test(
+    "input commit rejected",
+    api.v8.rejected_input_commit(),
+    status='FAILURE',
   )

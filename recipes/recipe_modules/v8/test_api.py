@@ -11,7 +11,8 @@ from collections import OrderedDict
 import re
 
 from recipe_engine import recipe_test_api
-from recipe_engine.post_process import Filter
+from recipe_engine.post_process import (
+    DoesNotRunRE, DropExpectation, Filter, MustRun)
 
 from PB.go.chromium.org.luci.scheduler.api.scheduler.v1 import (
     triggers as triggers_pb2)
@@ -157,6 +158,23 @@ class V8TestApi(recipe_test_api.RecipeTestApi):
       'tweak MB config',
       'read revision',
     )
+
+  def rejected_input_commit(self):
+    """Simulates a build request with an input commit on a highly-privileged
+    builder. Checks that V8Api.reject_checkout_overrides fails such a build
+    before checking out anything.
+
+    Use together with the build status FAILURE.
+    """
+    return (
+        self.m.buildbucket.ci_build(
+            project='v8',
+            bucket='ci-hp',
+            git_repo='https://chromium.googlesource.com/v8/v8',
+        ) +
+        self.post_process(MustRun, 'invalid build input') +
+        self.post_process(DoesNotRunRE, r'(.*\.)?bot_update.*') +
+        self.post_process(DropExpectation))
 
   def filter_exclude(self, *step_names):
     """Exclude steps from the expectations."""

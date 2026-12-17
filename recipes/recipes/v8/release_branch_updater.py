@@ -61,6 +61,7 @@ class TEST_DEPS(RecipeTestApi):
   raw_io: raw_io.TEST_API
   time: time.TEST_API
   url: url.TEST_API
+  v8: v8.TEST_API
 
 
 PROPERTIES = InputProperties
@@ -70,6 +71,10 @@ V8_REPO = 'https://chromium.googlesource.com/v8/v8/'
 
 
 def RunSteps(api: DEPS, props):
+  # This builder uses highly-privileged credentials. Never let the build
+  # request choose the revisions to check out.
+  api.v8.reject_checkout_overrides()
+
   updater = ReleaseBranchUpdater(api, props.channels)
   updater.init()
   channels = updater.retrieve_updates()
@@ -113,7 +118,7 @@ class Channel:
   def update_head(self):
     with self.api.step.nest(f'Update channel {self.refname}'):
       self.api.gclient.set_config('v8')
-      self.api.v8.checkout(self.next_head)
+      self.api.v8.checkout(self.next_head, ignore_input_commit=True)
       self._git(
         'push', 'origin', f'{self.next_head}:refs/heads/{self.refname}', '-f'
       )
@@ -463,4 +468,10 @@ def GenTests(api: TEST_DEPS):
     api.post_process(
       post.SummaryMarkdown, 'stable is outdated: 5274060s > 3024000s.'
     ),
+  )
+
+  yield api.test(
+    'input_commit_rejected',
+    api.v8.rejected_input_commit(),
+    status='FAILURE',
   )

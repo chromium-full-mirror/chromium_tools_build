@@ -5,8 +5,11 @@
 from __future__ import annotations
 
 from recipe_engine.post_process import (
+  DoesNotRun,
   DoesNotRunRE,
   DropExpectation,
+  MustRun,
+  StepCommandContains,
   SummaryMarkdown,
 )
 
@@ -46,6 +49,7 @@ class DEPS(RecipeScriptApi):
 
 @dataclass
 class TEST_DEPS(RecipeTestApi):
+  buildbucket: buildbucket.TEST_API
   json: json.TEST_API
   properties: properties.TEST_API
   raw_io: raw_io.TEST_API
@@ -160,4 +164,42 @@ def GenTests(api: TEST_DEPS):
     + api.expect_status('FAILURE')
     + api.post_process(SummaryMarkdown, "Failed to update dummy, dummy.")
     + api.post_process(DropExpectation)
+  )
+
+  # Rollers always check out the tip of the target repository, also if the
+  # build was requested with an input commit.
+  yield (
+    api.test('input-commit-ignored')
+    + api.buildbucket.ci_build(
+      project='v8',
+      bucket='ci-hp',
+      git_repo='https://chromium.googlesource.com/dumb/dumber',
+      git_ref='refs/branch-heads/1.2',
+      revision='a' * 40,
+    )
+    + api.post_process(
+      StepCommandContains, 'Setup.bot_update', ['--revision', 'dummy@HEAD']
+    )
+    + api.post_process(DropExpectation)
+  )
+
+  # Other ways to request the revisions to check out are rejected for all
+  # rollers.
+  def rejected_test(name):
+    return (
+      api.test(name)
+      + api.post_process(MustRun, 'Setup.invalid build input')
+      + api.post_process(DoesNotRun, 'Setup.bot_update')
+      + api.post_process(DropExpectation)
+      + api.expect_status('FAILURE')
+    )
+
+  yield rejected_test('deps-revision-overrides-rejected') + api.properties(
+    deps_revision_overrides={'dummy': 'refs/changes/12/3456/1'}
+  )
+
+  yield rejected_test('gerrit-changes-rejected') + api.buildbucket.try_build(
+    project='v8',
+    bucket='ci-hp',
+    git_repo='https://chromium.googlesource.com/dumb/dumber',
   )

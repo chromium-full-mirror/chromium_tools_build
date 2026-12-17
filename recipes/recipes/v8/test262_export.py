@@ -12,6 +12,7 @@ import json  # noqa: F401
 
 from dataclasses import dataclass
 
+from recipe_engine.post_process import DoesNotRun, DropExpectation, MustRun
 from recipe_engine.recipe_api import RecipeScriptApi
 from recipe_engine.recipe_test_api import RecipeTestApi
 
@@ -19,6 +20,7 @@ from RECIPE_MODULES.build import v8, v8_auto_roller
 from RECIPE_MODULES.depot_tools import gclient
 from RECIPE_MODULES.infra import cloudkms
 from RECIPE_MODULES.recipe_engine import (
+  buildbucket,
   context,
   file,
   path,
@@ -46,6 +48,7 @@ class DEPS(RecipeScriptApi):
 
 @dataclass
 class TEST_DEPS(RecipeTestApi):
+  buildbucket: buildbucket.TEST_API
   file: file.TEST_API
   gclient: gclient.TEST_API
   properties: properties.TEST_API
@@ -60,9 +63,14 @@ KMS_CRYPTO_KEY = (
 
 
 def RunSteps(api: DEPS):
+  # This builder decrypts credentials and passes them to a script from the V8
+  # checkout. Only ever run the landed version of that script and never let
+  # the build request choose the revisions to check out.
+  api.v8.reject_checkout_overrides()
+
   configure(api)
 
-  api.v8.checkout()
+  api.v8.checkout(ignore_input_commit=True)
 
   creds_file = api.path.cleanup_dir / 'test262.json'
   is_approver = api.properties.get('approver', False)
@@ -121,3 +129,38 @@ def patch_gerrit_credentials(api: DEPS, creds_file):
 def GenTests(api: TEST_DEPS):
   yield api.test('test262-export')
   yield api.test('test262-approve') + api.properties(approver=True)
+
+  def rejected_test(name, *test_data):
+    return api.test(
+      name,
+      *test_data,
+      api.post_process(MustRun, 'invalid build input'),
+      api.post_process(DoesNotRun, 'bot_update'),
+      api.post_process(DoesNotRun, 'decrypt'),
+      api.post_process(DoesNotRun, 'Export V8 commits to Test262'),
+      api.post_process(DropExpectation),
+      api.expect_status('FAILURE'),
+    )
+
+  yield rejected_test(
+    'gitiles_commit_rejected',
+    api.buildbucket.ci_build(
+      project='v8',
+      bucket='ci-hp',
+      builder='Test262 exporter',
+      git_repo='https://chromium.googlesource.com/v8/v8',
+    ),
+  )
+  yield rejected_test(
+    'gerrit_changes_rejected',
+    api.buildbucket.try_build(
+      project='v8',
+      bucket='ci-hp',
+      builder='Test262 exporter',
+      git_repo='https://chromium.googlesource.com/v8/v8',
+    ),
+  )
+  yield rejected_test(
+    'deps_revision_overrides_rejected',
+    api.properties(deps_revision_overrides={'v8': 'refs/changes/12/3456/1'}),
+  )

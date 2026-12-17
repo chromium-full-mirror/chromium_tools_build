@@ -61,6 +61,11 @@ class V8AutoRoller(recipe_api.RecipeApi):
       self.m.gclient.c.target_os.add('android')
       self.m.gclient.c.target_os.add('win')
 
+      # Rollers always work on the tip of the target repository. The input
+      # commit is ignored below. Other ways to make the build request choose
+      # what gets checked out are rejected.
+      self.m.v8.reject_checkout_overrides(allow_input_commit=True)
+
       # NOTE: Besides the name, this actually does a checkout of the first
       # solution defined in gclient (autoroller_config -> target_config ->
       # solution_name), and might be something else, e.g. devtools-frontend.

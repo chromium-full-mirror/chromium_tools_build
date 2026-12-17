@@ -134,8 +134,12 @@ def get_next_v8_revision(api: DEPS, last_v8_revision):
 
 
 def RunSteps(api: DEPS):
+  # This builder uses highly-privileged credentials. Never let the build
+  # request choose the revisions to check out.
+  api.v8.reject_checkout_overrides()
+
   api.gclient.set_config('v8_bare')
-  update_result = api.v8.checkout()
+  update_result = api.v8.checkout(ignore_input_commit=True)
   source_dir = update_result.source_root.path
 
   last_v8_revision = get_last_v8_revision(api)
@@ -218,4 +222,10 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_process(DropExpectation),
     status='SUCCESS',
+  )
+
+  yield api.test(
+    'input_commit_rejected',
+    api.v8.rejected_input_commit(),
+    status='FAILURE',
   )

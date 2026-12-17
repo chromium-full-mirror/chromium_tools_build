@@ -37,9 +37,18 @@ class DEPS(RecipeScriptApi):
   v8: v8.API
 
 
+@dataclass
+class TEST_DEPS(RecipeTestApi):
+  v8: v8.TEST_API
+
+
 def RunSteps(api: DEPS):
+  # This builder uses highly-privileged credentials. Never let the build
+  # request choose the revisions to check out.
+  api.v8.reject_checkout_overrides()
+
   api.gclient.set_config('v8')
-  update_result = api.v8.checkout()
+  update_result = api.v8.checkout(ignore_input_commit=True)
 
   source_dir = update_result.source_root.path
   with api.context(cwd=source_dir, env={'SKIP_GCE_AUTH_FOR_GIT': '1'}):
@@ -66,8 +75,14 @@ def RunSteps(api: DEPS):
     )
 
 
-def GenTests(api: RecipeTestApi):
+def GenTests(api: TEST_DEPS):
   yield api.test(
     'standard',
     api.expect_status('SUCCESS'),
+  )
+
+  yield api.test(
+    'input_commit_rejected',
+    api.v8.rejected_input_commit(),
+    api.expect_status('FAILURE'),
   )

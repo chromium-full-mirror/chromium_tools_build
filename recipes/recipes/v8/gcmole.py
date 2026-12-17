@@ -35,15 +35,20 @@ class DEPS(RecipeScriptApi):
 @dataclass
 class TEST_DEPS(RecipeTestApi):
   raw_io: raw_io.TEST_API
+  v8: v8.TEST_API
 
 
 GS_BUCKET = 'chrome-v8-gcmole'
 
 
 def RunSteps(api: DEPS):
+  # This builder uses highly-privileged credentials. Never let the build
+  # request choose the revisions to check out.
+  api.v8.reject_checkout_overrides()
+
   api.gclient.set_config('v8')
   api.chromium.set_config('v8')
-  update_result = api.v8.checkout()
+  update_result = api.v8.checkout(ignore_input_commit=True)
   source_dir = update_result.source_root.path
   build_dir = api.v8.build_dir(source_dir)
   api.v8.runhooks(source_dir, build_dir)
@@ -105,4 +110,10 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DoesNotRun, 'git commit', 'git cl'),
     api.post_process(post_process.DropExpectation),
     status='SUCCESS',
+  )
+
+  yield api.test(
+    "input commit rejected",
+    api.v8.rejected_input_commit(),
+    status='FAILURE',
   )

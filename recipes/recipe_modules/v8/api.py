@@ -632,7 +632,54 @@ class V8Api(recipe_api.RecipeApi):
   def get_revision(self, revision=None):
     return revision or self.m.buildbucket.gitiles_commit.id or 'HEAD'
 
+  def reject_checkout_overrides(self, allow_input_commit=False):
+    """Fails the build if the build request controls what gets checked out.
+
+    Highly-privileged builders must only check out and run code that has
+    landed. They are triggered by a schedule and never need a Gerrit change,
+    a Gitiles commit or revision overrides. Requests specifying any of those
+    could otherwise make such a builder check out unreviewed code or
+    dependencies and use them with the builder's credentials.
+
+    Call this before the checkout and before using any credentials.
+
+    Args:
+      allow_input_commit: Tolerate a Gitiles commit in the build input. Only
+          use this if the commit is ignored for the checkout, e.g. with
+          ignore_input_commit=True, or if nothing is checked out at all.
+    """
+    build_input = self.m.buildbucket.build.input
+    rejected = []
+    if build_input.gerrit_changes:
+      rejected.append('gerrit_changes')
+    if not allow_input_commit and build_input.HasField('gitiles_commit'):
+      rejected.append('gitiles_commit')
+    if self.m.properties.get('deps_revision_overrides'):
+      rejected.append('deps_revision_overrides')
+    if rejected:
+      self.m.step.empty(
+        'invalid build input',
+        status=self.m.step.FAILURE,
+        step_text=(
+          'This builder does not support builds with: ' + ', '.join(rejected)
+        ),
+      )
+
   def checkout(self, revision=None, **kwargs) -> bot_update.Result:
+    """Checks out the first gclient solution with bot_update.
+
+    Args:
+      revision: Revision to check out. Defaults to the build's input commit
+          or HEAD.
+      kwargs: Passed on to bot_update.ensure_checkout. With
+          ignore_input_commit=True, neither the revision nor the branch are
+          derived from the build's input commit.
+
+    NOTE: ignore_input_commit=True only ignores the Gitiles commit of the
+    build input. bot_update still applies Gerrit changes and
+    deps_revision_overrides. Builders that must not check out what a build
+    request chooses also need to call reject_checkout_overrides() first.
+    """
     # Fail early if a trybot patch is being applied under an unauthorized service account.
     if self.m.tryserver.gerrit_change:
       service_account_email = (
@@ -646,12 +693,17 @@ class V8Api(recipe_api.RecipeApi):
         )
 
     # Set revision for bot_update.
-    revision = self.get_revision(revision)
     solution = self.m.gclient.c.solutions[0]
-    branch = self.m.buildbucket.gitiles_commit.ref
-    if RELEASE_BRANCH_RE.match(branch):
-      revision = f'{branch}:{revision}'
-    solution.revision = revision
+    if kwargs.get('ignore_input_commit'):
+      # The caller wants to ignore the build's input commit, also don't derive
+      # the revision or the branch from it here.
+      solution.revision = revision or 'HEAD'
+    else:
+      revision = self.get_revision(revision)
+      branch = self.m.buildbucket.gitiles_commit.ref
+      if RELEASE_BRANCH_RE.match(branch):
+        revision = f'{branch}:{revision}'
+      solution.revision = revision
 
     if self.m.siso.enabled:
       self.m.siso.enable_download_remoteexec_cfg_hook()

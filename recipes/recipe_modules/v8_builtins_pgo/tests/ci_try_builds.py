@@ -174,16 +174,46 @@ def GenTests(api: TEST_DEPS):
   # A build with a commit in the internal highly-privileged bucket takes the
   # CI path: It uses the public CI compilators, profiles in the internal pool
   # and does not upload or tag anything.
+  def internal_ci_hp_build():
+    return api.buildbucket.ci_build(
+      project='v8-internal',
+      bucket='ci-hp',
+      git_repo='https://chromium.googlesource.com/v8/v8',
+      revision='c0ffee15' + '0' * 32,
+    )
+
   yield test(
     'internal_ci_hp',
-    api.buildbucket.ci_build(
-      project='v8-internal', bucket='ci-hp', revision='c0ffee15'
-    ),
+    internal_ci_hp_build(),
     compilator_label='c0ffee15',
     must_run_builders=public_ci_compilator,
     do_not_run_builders=no_try_compilator,
     profiling_pool='chrome.tests',
     cas_instance=chromium_cas,
+  )
+
+  # Revisions from build properties don't choose the benchmark code. It is
+  # always synced without a revision.
+  yield test(
+    'internal_ci_hp_revision_properties',
+    internal_ci_hp_build(),
+    compilator_label='c0ffee15',
+    must_run_builders=public_ci_compilator,
+    do_not_run_builders=no_try_compilator,
+    profiling_pool='chrome.tests',
+    cas_instance=chromium_cas,
+    additional=[
+      api.properties(
+        revision='refs/changes/12/3456/1',
+        parent_got_revision='refs/changes/12/3456/2',
+        orig_revision='refs/changes/12/3456/3',
+      ),
+      api.post_process(
+        post.StepCommandDoesNotContain,
+        'download benchmark code.gclient sync',
+        ['--revision'],
+      ),
+    ],
   )
 
   # The internal trybot uses the compilator in the internal project.

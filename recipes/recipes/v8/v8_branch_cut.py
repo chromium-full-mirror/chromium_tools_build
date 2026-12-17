@@ -51,8 +51,14 @@ HASHTAG = "version-auto-update"
 
 
 def RunSteps(api: DEPS):
+  # This builder uses highly-privileged credentials. Never let the build
+  # request choose the revisions to check out.
+  api.v8.reject_checkout_overrides()
+
   api.gclient.set_config('v8')
-  update_result = api.v8.checkout(with_branch_heads=True)
+  update_result = api.v8.checkout(
+    with_branch_heads=True, ignore_input_commit=True
+  )
 
   cls = api.gerrit.get_changes(
     'https://chromium-review.googlesource.com',
@@ -164,4 +170,10 @@ def GenTests(api: TEST_DEPS):
       'Found open CL with hashtag version-auto-update: https://chromium-review.googlesource.com/c/123456',
     )
     + api.post_process(post_process.DropExpectation)
+  )
+
+  yield api.test(
+    "input commit rejected",
+    api.v8.rejected_input_commit(),
+    status='FAILURE',
   )
