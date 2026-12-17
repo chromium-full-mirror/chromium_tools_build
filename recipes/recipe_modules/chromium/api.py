@@ -29,6 +29,11 @@ from RECIPE_MODULES.build.chromium_utr.instruction import (
   get_utr_compile_instruction,
 )
 
+# CLI client for xcode_select_daemon, deployed by Puppet
+# (chrome_infra::setup::darwin::xcode_select_daemon) on opted-in macOS 13+
+# non-adhoc bots. Not installed on all Mac systems by default.
+_XCODE_SELECT_CLIENT = '/usr/local/bin/xcode_select_client'
+
 _CR_COMPILE_GUARD_NAME = 'CR_COMPILE_GUARD.txt'
 _CR_COMPILE_GUARD_CONTENTS = textwrap.dedent("""\
     This file exists while a build compiles and is removed at the end of
@@ -1273,12 +1278,17 @@ class ChromiumApi(recipe_api.RecipeApi):
       if self.m.properties.get('with_metal_toolchain'):
         install_args.append('-with-metal-toolchain')
 
+      use_xcode_select_client = self.m.path.isfile(_XCODE_SELECT_CLIENT)
+      if use_xcode_select_client:
+        install_args.append('-select')
+
       self.m.step('install xcode', install_args, infra_step=True)
-      self.m.step(
-        'select xcode',
-        ['sudo', 'xcode-select', '-switch', xcode_app_path],
-        infra_step=True,
-      )
+      if not use_xcode_select_client:
+        self.m.step(
+          'select xcode',
+          ['sudo', 'xcode-select', '-switch', xcode_app_path],
+          infra_step=True,
+        )
 
       # Kill all ibtoold processes. When multiple Xcode version is used on the
       # same bot, multiple ibtoold processes from different Xcode might cause

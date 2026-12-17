@@ -210,7 +210,7 @@ def GenTests(api: TEST_DEPS):
       'ensure_installed',
       [
         'infra/tools/mac_toolchain/${platform} '
-        'git_revision:052c60afad74af770f11bf6650ea52483c974078'
+        'git_revision:ef11c38c73e81b8a0c0fbc277af98d547f9c7512'
       ],
     ),
   )
@@ -277,6 +277,31 @@ def GenTests(api: TEST_DEPS):
       'ensure xcode.install xcode',
       ['-with-metal-toolchain'],
     ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'mac_with_xcode_select_client',
+    api.platform('mac', 64),
+    api.chromium.ci_build(
+      builder_group='fake-group',
+      builder='fake-builder',
+      bot_id='build1-a1',
+      build_number=77457,
+    ),
+    api.properties(
+      chromium_configs=['mac_toolchain'],
+      xcode_build_version='12345',
+    ),
+    api.path.exists(
+      api.path.cast_to_path('/usr/local/bin/xcode_select_client')
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'ensure xcode.install xcode',
+      ['-select'],
+    ),
+    api.post_process(post_process.DoesNotRun, 'ensure xcode.select xcode'),
     api.post_process(post_process.DropExpectation),
   )
 

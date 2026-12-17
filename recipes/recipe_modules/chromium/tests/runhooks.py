@@ -78,7 +78,7 @@ def GenTests(api: TEST_DEPS):
       'ensure_installed',
       [
         'infra/tools/mac_toolchain/${platform} '
-        'git_revision:052c60afad74af770f11bf6650ea52483c974078'
+        'git_revision:ef11c38c73e81b8a0c0fbc277af98d547f9c7512'
       ],
     ),
     api.post_process(
