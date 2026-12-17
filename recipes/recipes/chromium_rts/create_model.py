@@ -991,60 +991,34 @@ def GenTests(api: TEST_DEPS):
     + api.post_process(post_process.DropExpectation)
   )
 
-  yield (
-    api.test('missing_git_revision', status='FAILURE')
-    + linux_amd64
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/linux-amd64',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/linux-amd64',
-        test_data_tags=['some_other:tag'],
-      ),
-    )
-    + api.post_process(post_process.DropExpectation)
-  )
+  def describe_step(plat, attempt=1):
+    suffix = f' ({attempt})' if attempt > 1 else ''
+    return f'cipd describe {RTS_EXEC_CIPD_PREFIX}{plat}{suffix}'
 
-  yield (
-    api.test('lagging_platform_recovery')
-    + linux_amd64
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/linux-arm64',
+  def describe_tags(plat, tags, attempt=1):
+    return api.step_data(
+      describe_step(plat, attempt),
       api.cipd.example_describe(
-        'chromium/rts/rts-chromium/linux-arm64',
-        test_data_tags=['git_revision:old_unshared_rev'],
+        RTS_EXEC_CIPD_PREFIX + plat,
+        test_data_tags=tags,
       ),
     )
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/linux-amd64 (2)',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/linux-amd64',
-        test_data_tags=[
-          'git_revision:new_unshared_rev',
-          'git_revision:c1ee0e03d15281730ebedf1f7151474f7a523001',
-        ],
-      ),
-    )
-    + api.post_process(post_process.StepSuccess, 'install RTS executables')
-    + api.post_process(post_process.DropExpectation)
-  )
 
-  timeout_test = api.test('timeout', status='FAILURE') + linux_amd64
-  for i in range(10):
-    suffix = f' ({i + 1})' if i > 0 else ''
-    timeout_test += api.step_data(
-      f'cipd describe chromium/rts/rts-chromium/linux-arm64{suffix}',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/linux-arm64',
-        test_data_tags=['git_revision:different_rev'],
-      ),
+  def search_step(plat, revision, attempt=1):
+    suffix = f' ({attempt})' if attempt > 1 else ''
+    return (
+      f'search historical CIPD instances{suffix}'
+      f'.cipd search {RTS_EXEC_CIPD_PREFIX}{plat} {revision}'
     )
-  yield (
-    timeout_test
-    + api.post_process(
-      post_process.DoesNotRun, 'search historical CIPD instances (2)'
-    )
-    + api.post_process(post_process.DropExpectation)
-  )
+
+  def search_match(revision, platforms, instances=1, attempt=1):
+    data = api.empty_test_data()
+    for plat in platforms:
+      data += api.step_data(
+        search_step(plat, revision, attempt),
+        api.cipd.example_search(RTS_EXEC_CIPD_PREFIX + plat, instances),
+      )
+    return data
 
   def check_exec_version(check, steps, expected_version):
     cmd = steps['install RTS executables'].cmd
@@ -1052,62 +1026,59 @@ def GenTests(api: TEST_DEPS):
     for plat in PLATFORMS:
       check(f'{RTS_EXEC_CIPD_PREFIX}{plat} {expected_version}' in ensure_file)
 
-  lagging_arm64_test = (
+  non_linux_arm64_platforms = [p for p in PLATFORMS if p != 'linux-arm64']
+
+  yield (
+    api.test('missing_git_revision', status='FAILURE')
+    + linux_amd64
+    + describe_tags('linux-amd64', ['some_other:tag'])
+    + api.post_process(post_process.DropExpectation)
+  )
+
+  yield (
+    api.test('lagging_platform_recovery')
+    + linux_amd64
+    + describe_tags('linux-arm64', ['git_revision:old_unshared_rev'])
+    + describe_tags(
+      'linux-amd64',
+      [
+        'git_revision:new_unshared_rev',
+        'git_revision:c1ee0e03d15281730ebedf1f7151474f7a523001',
+      ],
+      attempt=2,
+    )
+    + api.post_process(post_process.StepSuccess, 'install RTS executables')
+    + api.post_process(post_process.DropExpectation)
+  )
+
+  timeout_test = api.test('timeout', status='FAILURE') + linux_amd64
+  for attempt in range(1, 11):
+    timeout_test += describe_tags(
+      'linux-arm64', ['git_revision:different_rev'], attempt=attempt
+    )
+  yield (
+    timeout_test
+    + api.post_process(post_process.MustRun, 'search historical CIPD instances')
+    + api.post_process(
+      post_process.DoesNotRun, 'search historical CIPD instances (2)'
+    )
+    + api.post_process(post_process.DropExpectation)
+  )
+
+  yield (
     api.test('historical_fallback_lagging_arm64')
     + linux_amd64
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/linux-amd64',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/linux-amd64',
-        test_data_tags=['git_revision:new_rev', 'git_revision:new_rev_prev'],
-      ),
+    + describe_tags(
+      'linux-amd64', ['git_revision:new_rev', 'git_revision:new_rev_prev']
     )
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/mac-amd64',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/mac-amd64',
-        test_data_tags=['git_revision:new_rev'],
-      ),
+    + describe_tags('mac-amd64', ['git_revision:new_rev'])
+    + describe_tags('mac-arm64', ['git_revision:new_rev'])
+    + describe_tags('windows-amd64', ['git_revision:mid_rev'])
+    + describe_tags('windows-arm64', ['git_revision:mid_rev'])
+    + describe_tags(
+      'linux-arm64', ['git_revision:arm64_rev', 'git_revision:older_rev']
     )
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/mac-arm64',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/mac-arm64',
-        test_data_tags=['git_revision:new_rev'],
-      ),
-    )
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/windows-amd64',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/windows-amd64',
-        test_data_tags=['git_revision:mid_rev'],
-      ),
-    )
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/windows-arm64',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/windows-arm64',
-        test_data_tags=['git_revision:mid_rev'],
-      ),
-    )
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/linux-arm64',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/linux-arm64',
-        test_data_tags=['git_revision:arm64_rev', 'git_revision:older_rev'],
-      ),
-    )
-  )
-  for plat in PLATFORMS:
-    if plat != 'linux-arm64':
-      pkg = RTS_EXEC_CIPD_PREFIX + plat
-      lagging_arm64_test += api.step_data(
-        f'search historical CIPD instances.cipd search {pkg}'
-        ' git_revision:arm64_rev',
-        api.cipd.example_search(pkg, 1),
-      )
-  yield (
-    lagging_arm64_test
+    + search_match('git_revision:arm64_rev', non_linux_arm64_platforms)
     + api.post_check(check_exec_version, 'git_revision:arm64_rev')
     + api.post_process(
       post_process.StepTextContains,
@@ -1121,88 +1092,47 @@ def GenTests(api: TEST_DEPS):
     )
     + api.post_process(
       post_process.DoesNotRun,
-      'search historical CIPD instances.cipd search '
-      'chromium/rts/rts-chromium/linux-arm64 git_revision:new_rev_prev',
+      search_step('linux-arm64', 'git_revision:new_rev_prev'),
     )
     + api.post_process(
-      post_process.DoesNotRun,
-      'cipd describe chromium/rts/rts-chromium/linux-amd64 (2)',
+      post_process.DoesNotRun, describe_step('linux-amd64', attempt=2)
     )
     + api.post_process(post_process.DropExpectation)
   )
 
-  missing_commit_test = (
+  yield (
     api.test('historical_fallback_skips_missing_commit')
     + linux_amd64
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/linux-arm64',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/linux-arm64',
-        test_data_tags=['git_revision:arm64_rev', 'git_revision:older_rev'],
-      ),
+    + describe_tags(
+      'linux-arm64', ['git_revision:arm64_rev', 'git_revision:older_rev']
     )
-  )
-  for plat in ('linux-amd64', 'mac-amd64', 'mac-arm64'):
-    pkg = RTS_EXEC_CIPD_PREFIX + plat
-    missing_commit_test += api.step_data(
-      f'search historical CIPD instances.cipd search {pkg}'
-      ' git_revision:arm64_rev',
-      api.cipd.example_search(pkg, 1),
+    + search_match(
+      'git_revision:arm64_rev', ('linux-amd64', 'mac-amd64', 'mac-arm64')
     )
-  for plat in PLATFORMS:
-    if plat != 'linux-arm64':
-      pkg = RTS_EXEC_CIPD_PREFIX + plat
-      missing_commit_test += api.step_data(
-        f'search historical CIPD instances.cipd search {pkg}'
-        ' git_revision:older_rev',
-        api.cipd.example_search(pkg, 1),
-      )
-  yield (
-    missing_commit_test
+    + search_match('git_revision:older_rev', non_linux_arm64_platforms)
     + api.post_check(check_exec_version, 'git_revision:older_rev')
     + api.post_process(
       post_process.DoesNotRun,
-      'search historical CIPD instances.cipd search '
-      'chromium/rts/rts-chromium/windows-arm64 git_revision:arm64_rev',
+      search_step('windows-arm64', 'git_revision:arm64_rev'),
     )
     + api.post_process(
-      post_process.DoesNotRun,
-      'cipd describe chromium/rts/rts-chromium/linux-amd64 (2)',
+      post_process.DoesNotRun, describe_step('linux-amd64', attempt=2)
     )
     + api.post_process(post_process.DropExpectation)
   )
 
-  ambiguous_tag_test = (
+  yield (
     api.test('historical_fallback_skips_ambiguous_tag')
     + linux_amd64
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/linux-arm64',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/linux-arm64',
-        test_data_tags=['git_revision:arm64_rev', 'git_revision:older_rev'],
-      ),
+    + describe_tags(
+      'linux-arm64', ['git_revision:arm64_rev', 'git_revision:older_rev']
     )
-    + api.step_data(
-      'search historical CIPD instances.cipd search '
-      'chromium/rts/rts-chromium/linux-amd64 git_revision:arm64_rev',
-      api.cipd.example_search('chromium/rts/rts-chromium/linux-amd64', 2),
-    )
-  )
-  for plat in PLATFORMS:
-    if plat != 'linux-arm64':
-      pkg = RTS_EXEC_CIPD_PREFIX + plat
-      ambiguous_tag_test += api.step_data(
-        f'search historical CIPD instances.cipd search {pkg}'
-        ' git_revision:older_rev',
-        api.cipd.example_search(pkg, 1),
-      )
-  yield (
-    ambiguous_tag_test
+    + search_match('git_revision:arm64_rev', ('linux-amd64',), instances=2)
+    + search_match('git_revision:older_rev', non_linux_arm64_platforms)
     + api.post_check(check_exec_version, 'git_revision:older_rev')
     + api.post_process(
       post_process.DoesNotRun,
-      'search historical CIPD instances.cipd search '
-      'chromium/rts/rts-chromium/mac-amd64 git_revision:arm64_rev',
+      search_step('mac-amd64', 'git_revision:arm64_rev'),
     )
     + api.post_process(post_process.DropExpectation)
   )
@@ -1210,60 +1140,37 @@ def GenTests(api: TEST_DEPS):
   yield (
     api.test('historical_fallback_caps_candidates')
     + linux_amd64
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/linux-arm64',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/linux-arm64',
-        test_data_tags=[f'git_revision:rev_{i}' for i in range(7)],
-      ),
-    )
+    + describe_tags('linux-arm64', [f'git_revision:rev_{i}' for i in range(7)])
     + api.post_process(
-      post_process.MustRun,
-      'search historical CIPD instances.cipd search '
-      'chromium/rts/rts-chromium/linux-amd64 git_revision:rev_4',
+      post_process.MustRun, search_step('linux-amd64', 'git_revision:rev_4')
     )
     + api.post_process(
       post_process.DoesNotRun,
-      'search historical CIPD instances.cipd search '
-      'chromium/rts/rts-chromium/linux-amd64 git_revision:rev_5',
+      search_step('linux-amd64', 'git_revision:rev_5'),
     )
     + api.post_process(
       post_process.StepTextContains,
       'search historical CIPD instances',
       ['no common historical revision found'],
     )
+    + api.post_process(
+      post_process.MustRun, describe_step('linux-arm64', attempt=2)
+    )
+    + api.post_process(
+      post_process.PropertiesDoNotContain, 'rts_exec_fallback_revision'
+    )
     + api.post_process(post_process.StepSuccess, 'install RTS executables')
     + api.post_process(post_process.DropExpectation)
   )
 
-  retry_after_tag_change_test = (
+  yield (
     api.test('historical_fallback_retries_after_tag_change')
     + linux_amd64
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/linux-arm64',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/linux-arm64',
-        test_data_tags=['git_revision:arm64_rev_1'],
-      ),
+    + describe_tags('linux-arm64', ['git_revision:arm64_rev_1'])
+    + describe_tags('linux-arm64', ['git_revision:arm64_rev_2'], attempt=2)
+    + search_match(
+      'git_revision:arm64_rev_2', non_linux_arm64_platforms, attempt=2
     )
-    + api.step_data(
-      'cipd describe chromium/rts/rts-chromium/linux-arm64 (2)',
-      api.cipd.example_describe(
-        'chromium/rts/rts-chromium/linux-arm64',
-        test_data_tags=['git_revision:arm64_rev_2'],
-      ),
-    )
-  )
-  for plat in PLATFORMS:
-    if plat != 'linux-arm64':
-      pkg = RTS_EXEC_CIPD_PREFIX + plat
-      retry_after_tag_change_test += api.step_data(
-        f'search historical CIPD instances (2).cipd search {pkg}'
-        ' git_revision:arm64_rev_2',
-        api.cipd.example_search(pkg, 1),
-      )
-  yield (
-    retry_after_tag_change_test
     + api.post_check(check_exec_version, 'git_revision:arm64_rev_2')
     + api.post_process(
       post_process.StepTextContains,
@@ -1271,8 +1178,7 @@ def GenTests(api: TEST_DEPS):
       ['resolved git_revision:arm64_rev_2'],
     )
     + api.post_process(
-      post_process.DoesNotRun,
-      'cipd describe chromium/rts/rts-chromium/linux-amd64 (3)',
+      post_process.DoesNotRun, describe_step('linux-amd64', attempt=3)
     )
     + api.post_process(post_process.DropExpectation)
   )
