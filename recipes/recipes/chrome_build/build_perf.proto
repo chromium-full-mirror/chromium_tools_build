@@ -16,4 +16,12 @@ message InputProperties {
   // Run paired builds with ML-predicted step weights (-weights_file=...) for
   // continuous A/B benchmarking of critical-path scheduling.
   bool enable_step_weights = 2;
+
+  // Opt-in Linux perf capture mode for Siso builds ("stall" or "always").
+  // Currently only wired in build_perf_siso. When set on Linux, siso.run_ninja
+  // wraps siso with perf_watchdog.py and uploads captured perf artifacts
+  // alongside standard Siso reports. The "stall" defaults (250 total cores,
+  // 100 sys cores for 60s) are sized for 384-vCPU hosts.
+  // TODO(crbug.com/575633282): Remove once the investigation finishes.
+  string linux_perf_mode = 3;
 }

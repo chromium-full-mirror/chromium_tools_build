@@ -352,18 +352,19 @@ def RunSteps(api: DEPS, props: build_perf_pb.InputProperties):
   api.file.rmtree(f"rmtree {out_dir}", out_dir)
   try:
     target = "all"
-    _clean_builds(
-      api,
-      source_dir,
-      build_dir,
-      target,
-      enable_missing_deps_check=props.enable_missing_deps_check,
-      weights_file=weights_file,
-    )
+    with api.siso.linux_perf_mode(props.linux_perf_mode):
+      _clean_builds(
+        api,
+        source_dir,
+        build_dir,
+        target,
+        enable_missing_deps_check=props.enable_missing_deps_check,
+        weights_file=weights_file,
+      )
 
-    _incremental_build_with_one_hour_changes(
-      api, source_dir, build_dir, target, weights_file=weights_file
-    )
+      _incremental_build_with_one_hour_changes(
+        api, source_dir, build_dir, target, weights_file=weights_file
+      )
   finally:
     # Remove the out dir to reduce the builder cache size.
     api.file.rmtree(f"rmtree {out_dir}", out_dir)
@@ -543,6 +544,59 @@ def GenTests(api: TEST_DEPS):
     api.post_process(
       post_process.MustRun,
       "rmtree [CACHE]/builder/src/out (2)",
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'linux_perf_mode_stall',
+    api.chromium.ci_build(**builder),
+    ctbc_api.properties(
+      ctbc_api.properties_assembler_for_ci_builder(
+        builder_spec=ctbc.BuilderSpec.create(
+          gclient_config='chromium',
+          chromium_config='chromium',
+        ),
+        **builder,
+      ).assemble()
+    ),
+    api.properties(
+      build_perf_pb.InputProperties(
+        linux_perf_mode='stall',
+      )
+    ),
+    api.siso.properties(),
+    api.post_process(
+      post_process.StepCommandContains,
+      'Clean builds.Build all without remote cache',
+      [
+        'python3',
+        'RECIPE_MODULE[build::siso]/resources/perf_watchdog.py',
+        '--mode',
+        'stall',
+        '--out-dir',
+        '[CACHE]/builder/src/out/ceb4-fake-builder',
+        '--target-bin',
+        '[CACHE]/builder/src/third_party/siso/siso',
+        '--',
+        '/usr/bin/time',
+      ],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'Clean builds.Build all with remote cache',
+      [
+        'python3',
+        'RECIPE_MODULE[build::siso]/resources/perf_watchdog.py',
+        '--mode',
+        'stall',
+        '--out-dir',
+        '[CACHE]/builder/src/out/ceb4-fake-builder',
+        '--target-bin',
+        '[CACHE]/builder/src/third_party/siso/siso',
+        '--',
+        '[CACHE]/builder/src/third_party/siso/siso',
+      ],
     ),
     api.post_process(post_process.DropExpectation),
   )

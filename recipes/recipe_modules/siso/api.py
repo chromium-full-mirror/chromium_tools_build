@@ -37,8 +37,16 @@ _BINARY_REPORT_FILES = frozenset(
 )
 _BINARY_REPORT_SUFFIXES = (
   '.dmp',
+  '.gz',
   '.pprof',
   '.prof',
+)
+
+_VALID_LINUX_PERF_MODES = frozenset({'', 'stall', 'always'})
+_PERF_REPORT_FILES = (
+  'siso_perf.data.gz',
+  'siso_perf_kallsyms.txt.gz',
+  'siso_perf_meta.txt',
 )
 
 
@@ -92,6 +100,7 @@ class SisoApi(recipe_api.RecipeApi):
     super().__init__(**kwargs)
     self._props = props
     self._disabled = False
+    self._linux_perf_mode = ''
 
   @property
   def enabled(self):
@@ -119,6 +128,22 @@ class SisoApi(recipe_api.RecipeApi):
     self._disabled = True
     yield
     self._disabled = orig
+
+  @contextlib.contextmanager
+  def linux_perf_mode(self, mode: str | None):
+    """Enable Linux perf watchdog capture during the context."""
+    mode = mode or ''
+    if mode not in _VALID_LINUX_PERF_MODES:
+      raise ValueError(
+        f'Invalid linux_perf_mode {mode!r}; expected one of: '
+        f'{sorted(_VALID_LINUX_PERF_MODES)!r}'
+      )
+    orig = self._linux_perf_mode
+    self._linux_perf_mode = mode
+    try:
+      yield
+    finally:
+      self._linux_perf_mode = orig
 
   def run_ninja(
     self,
@@ -169,6 +194,23 @@ class SisoApi(recipe_api.RecipeApi):
     self._assert_ninja_command(ninja_command)
 
     cmd = []
+    ninja_dir = self._ninja_dir(ninja_command)
+    siso_path = self.siso_path(source_dir)
+
+    if self._linux_perf_mode and self.m.platform.is_linux:
+      cmd.extend(
+        [
+          'python3',
+          self.resource('perf_watchdog.py'),
+          '--mode',
+          self._linux_perf_mode,
+          '--out-dir',
+          ninja_dir,
+          '--target-bin',
+          siso_path,
+          '--',
+        ]
+      )
 
     if resource_usage_output_file:
       cmd.extend(
@@ -180,11 +222,9 @@ class SisoApi(recipe_api.RecipeApi):
         ]
       )
 
-    ninja_dir = self._ninja_dir(ninja_command)
-
     cmd.extend(
       [
-        self.siso_path(source_dir),
+        siso_path,
       ]
     )
 
@@ -448,6 +488,9 @@ class SisoApi(recipe_api.RecipeApi):
             # Windows minidump written by Siso's exit-observer experiment
             # (`SISO_EXPERIMENTS=exit-observer`, crbug.com/360961799).
             files.append('siso_exit_hang.dmp')
+
+          if self._linux_perf_mode and self.m.platform.is_linux:
+            files.extend(_PERF_REPORT_FILES)
 
           futures = []
           for file in files:

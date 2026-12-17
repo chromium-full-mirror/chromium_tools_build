@@ -73,26 +73,33 @@ def RunSteps(api: DEPS):
     api.siso.check_version(source_dir)
     if ensure_weights_platform := api.properties.get('ensure_weights_platform'):
       api.siso.ensure_weights(ensure_weights_platform)
-    api.siso.run_ninja(
-      source_dir,
-      ninja_command=api.properties.get('build_command'),
-      ninja_env=env,
-      name=api.properties.get('name', 'compile'),
-      siso_args=api.properties.get('siso_args'),
-      block_action_network_access=api.properties.get(
-        'block_action_network_access', False
-      ),
-      resource_usage_output_file=api.properties.get(
-        'resource_usage_output_file', None
-      ),
-      post_step_func=lambda s: s,
-      ninja_invocation_id='some_random_id',
-      include_utr_instruction=True,
-      builder_id=chromium_types.BuilderId.create_for_group(
-        'builder group', 'builder name'
-      ),
-      is_bisectable=True,
-    )
+    if api.properties.get('test_invalid_linux_perf_mode'):
+      try:
+        with api.siso.linux_perf_mode('invalid'):
+          assert False, 'expected ValueError'  # pragma: no cover
+      except ValueError:
+        pass
+    with api.siso.linux_perf_mode(api.properties.get('linux_perf_mode')):
+      api.siso.run_ninja(
+        source_dir,
+        ninja_command=api.properties.get('build_command'),
+        ninja_env=env,
+        name=api.properties.get('name', 'compile'),
+        siso_args=api.properties.get('siso_args'),
+        block_action_network_access=api.properties.get(
+          'block_action_network_access', False
+        ),
+        resource_usage_output_file=api.properties.get(
+          'resource_usage_output_file', None
+        ),
+        post_step_func=lambda s: s,
+        ninja_invocation_id='some_random_id',
+        include_utr_instruction=True,
+        builder_id=chromium_types.BuilderId.create_for_group(
+          'builder group', 'builder name'
+        ),
+        is_bisectable=True,
+      )
     with api.siso.context():
       api.step('siso context', cmd=['some_process_calling_siso.py'])
   with api.siso.disable():
@@ -775,5 +782,89 @@ def GenTests(api: TEST_DEPS):
       post_process.DoesNotRun,
       'upload siso reports.gsutil upload siso_exit_hang.dmp',
     ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'linux_perf_mode_stall_with_resource_usage',
+    api.platform('linux', 64),
+    api.properties(
+      build_command=['ninja', '-C', 'out/Release'],
+      resource_usage_output_file=api.path.cache_dir / 'resource_usage.json',
+      linux_perf_mode='stall',
+      mock_ninja_files=[
+        'siso_perf.data.gz',
+        'siso_perf_kallsyms.txt.gz',
+        'siso_perf_meta.txt',
+      ],
+    ),
+    api.siso.properties(),
+    api.post_process(
+      post_process.StepCommandContains,
+      'compile',
+      [
+        'python3',
+        'RECIPE_MODULE[build::siso]/resources/perf_watchdog.py',
+        '--mode',
+        'stall',
+        '--out-dir',
+        'out/Release',
+        '--target-bin',
+        '[CACHE]/builder/src/third_party/siso/siso',
+        '--',
+        '/usr/bin/time',
+      ],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload siso_perf.data.gz',
+      ['-h', 'Content-Type:application/octet-stream'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload siso_perf_kallsyms.txt.gz',
+      ['-h', 'Content-Type:application/octet-stream'],
+    ),
+    api.post_process(
+      post_process.StepCommandContains,
+      'upload siso reports.gsutil upload siso_perf_meta.txt',
+      ['-h', 'Content-Type:text/plain; charset=utf-8'],
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'linux_perf_mode_non_linux',
+    api.platform('mac', 64),
+    api.properties(
+      build_command=['ninja', '-C', 'out/Release'],
+      linux_perf_mode='stall',
+      mock_ninja_files=[
+        'siso_perf.data.gz',
+        'siso_perf_kallsyms.txt.gz',
+        'siso_perf_meta.txt',
+      ],
+    ),
+    api.siso.properties(),
+    api.post_check(
+      lambda check, steps: check(
+        'perf_watchdog.py' not in ' '.join(steps['compile'].cmd)
+      )
+    ),
+    api.post_process(
+      post_process.DoesNotRun,
+      'upload siso reports.gsutil upload siso_perf.data.gz',
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'linux_perf_mode_invalid',
+    api.platform('linux', 64),
+    api.properties(
+      build_command=['ninja', '-C', 'out/Release'],
+      test_invalid_linux_perf_mode=True,
+    ),
+    api.siso.properties(),
     api.post_process(post_process.DropExpectation),
   )
