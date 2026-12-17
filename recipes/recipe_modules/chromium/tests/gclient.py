@@ -109,6 +109,11 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
   yield api.test(
+    'checkout_devtools_for_agents',
+    api.properties(apply_gclient_config='checkout_devtools_for_agents'),
+    api.post_process(post_process.DropExpectation),
+  )
+  yield api.test(
     'checkout_mesa',
     api.properties(apply_gclient_config='checkout_mesa'),
     api.post_process(post_process.DropExpectation),

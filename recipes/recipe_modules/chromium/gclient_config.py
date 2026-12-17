@@ -474,6 +474,11 @@ def checkout_snap_runtime(c):
   c.solutions[0].custom_vars['checkout_snap_runtime'] = 'True'
 
 
+@CONFIG_CTX()
+def checkout_devtools_for_agents(c):
+  c.solutions[0].custom_vars['checkout_devtools_for_agents'] = 'True'
+
+
 # TODO(crbug.com/40226863): Remove `checkout_bazel` if no bot uses it.
 @CONFIG_CTX()
 def checkout_bazel(c):
