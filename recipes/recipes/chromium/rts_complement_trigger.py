@@ -119,6 +119,9 @@ MAX_CONCURRENT_PER_OS = {
 }
 # Fallback per-OS concurrency cap for unlisted OS pools.
 DEFAULT_MAX_CONCURRENT_PER_OS = 2
+# Caps the launched_runners output property preview to keep Milo/RPC payloads
+# small (crbug.com/594899286; full list spills to launched_runners.json).
+MAX_LAUNCHED_RUNNERS_PROPERTY = 20
 # Stops launching runners after this many Buildbucket get errors (two waves so
 # one brief outage doesn't stop the night).
 MAX_READ_ERRORS = 2 * MAX_CONCURRENT_BUILDS
@@ -740,8 +743,20 @@ def RunSteps(api: DEPS, props: InputProperties) -> result_pb.RawResult:
   ]
   no_runners = bool(cq_builds) and not run.runner_ids
 
+  bounded_launched = launched[:MAX_LAUNCHED_RUNNERS_PROPERTY]
   record = api.step.empty('record launched runners')
-  record.presentation.properties['launched_runners'] = launched
+  record.presentation.properties['launched_runner_count'] = len(launched)
+  record.presentation.properties['launched_runners'] = bounded_launched
+  if len(bounded_launched) < len(launched):
+    record.presentation.properties['launched_runners_truncated'] = True
+    record.presentation.step_text = (
+      f'{len(launched)} runners launched '
+      f'(output property truncated to {len(bounded_launched)}; '
+      'full list in launched_runners.json)'
+    )
+    record.presentation.logs['launched_runners.json'] = json.dumps(
+      launched, indent=2
+    )
 
   summary = [
     f'CQ builds queued: {len(cq_builds)} (last {lookback_hours}h)',
@@ -928,9 +943,12 @@ def GenTests(api: TEST_DEPS):
     )
 
   def check_launch_order(check, steps, builders):
-    launched = steps['record launched runners'].output_properties[
-      'launched_runners'
-    ]
+    record_step = steps['record launched runners']
+    launched = (
+      json.loads(record_step.logs['launched_runners.json'])
+      if 'launched_runners.json' in record_step.logs
+      else record_step.output_properties['launched_runners']
+    )
     ordered = sorted(launched, key=lambda r: int(r['runner_build_id']))
     check([r['cq_builder'] for r in ordered] == builders)
 
@@ -1052,6 +1070,7 @@ def GenTests(api: TEST_DEPS):
       'read CQ build (4)',
       'skipped CQ build 3, rts_evaluation_status: ERROR',
     ),
+    api.post_check(post_process.PropertyEquals, 'launched_runner_count', 4),
     api.post_check(
       post_process.PropertyEquals,
       'launched_runners',
@@ -1094,6 +1113,15 @@ def GenTests(api: TEST_DEPS):
         '"value": "true"',
       ],
     ),
+    api.post_check(
+      post_process.DoesNotHaveLog,
+      'record launched runners',
+      'launched_runners.json',
+    ),
+    api.post_check(
+      post_process.PropertiesDoNotContain, 'launched_runners_truncated'
+    ),
+    api.post_check(post_process.StepTextEquals, 'record launched runners', ''),
     api.post_check(
       post_process.SummaryMarkdown,
       'CQ builds queued: 6 (last 24h)\n\n'
@@ -1192,6 +1220,16 @@ def GenTests(api: TEST_DEPS):
     ),
     api.post_check(post_process.DoesNotRun, 'gerrit find submitted CLs'),
     api.post_check(post_process.DoesNotRun, 'read builder platforms'),
+    api.post_check(post_process.PropertyEquals, 'launched_runner_count', 0),
+    api.post_check(post_process.PropertyEquals, 'launched_runners', []),
+    api.post_check(
+      post_process.PropertiesDoNotContain, 'launched_runners_truncated'
+    ),
+    api.post_check(
+      post_process.DoesNotHaveLog,
+      'record launched runners',
+      'launched_runners.json',
+    ),
     api.post_check(
       post_process.SummaryMarkdown,
       'CQ builds queued: 0 (last 24h)\n\nRunners launched: 0',
@@ -1812,6 +1850,82 @@ def GenTests(api: TEST_DEPS):
     ),
     api.expect_status('FAILURE'),
     api.post_process(post_process.DropExpectation),
+  )
+
+  def cap_test(name, count, *checks):
+    cap_builds = [cq_build(i) for i in range(1, count + 1)]
+    cap_ordered = sorted(
+      cap_builds, key=lambda b: hashlib.sha256(str(b.id).encode()).digest()
+    )
+    return api.test(
+      name,
+      trigger_build,
+      api.properties(InputProperties(builders=['win-rel'])),
+      search(cap_builds),
+      read(*cap_ordered),
+      *checks,
+      api.post_check(
+        post_process.PropertyEquals, 'launched_runner_count', count
+      ),
+      api.post_check(
+        post_process.SummaryMarkdown,
+        f'CQ builds queued: {count} (last 24h)\n\nRunners launched: {count}',
+      ),
+      api.post_process(post_process.DropExpectation),
+    )
+
+  def check_launched_records(check, steps, count, *, truncated):
+    record_step = steps['record launched runners']
+    launched_prop = record_step.output_properties['launched_runners']
+    expected_ids = {str(i) for i in range(1, count + 1)}
+    if truncated:
+      full_records = json.loads(record_step.logs['launched_runners.json'])
+      check(len(full_records) == count)
+      check({r['cq_build_id'] for r in full_records} == expected_ids)
+      check(launched_prop == full_records[:MAX_LAUNCHED_RUNNERS_PROPERTY])
+    else:
+      check(len(launched_prop) == count)
+      check({r['cq_build_id'] for r in launched_prop} == expected_ids)
+
+  # Exactly MAX_LAUNCHED_RUNNERS_PROPERTY records are not truncated.
+  yield cap_test(
+    'launched_runners_at_cap',
+    MAX_LAUNCHED_RUNNERS_PROPERTY,
+    api.post_check(
+      check_launched_records, MAX_LAUNCHED_RUNNERS_PROPERTY, truncated=False
+    ),
+    api.post_check(
+      post_process.DoesNotHaveLog,
+      'record launched runners',
+      'launched_runners.json',
+    ),
+    api.post_check(
+      post_process.PropertiesDoNotContain, 'launched_runners_truncated'
+    ),
+    api.post_check(post_process.StepTextEquals, 'record launched runners', ''),
+  )
+
+  # Exceeding MAX_LAUNCHED_RUNNERS_PROPERTY truncates the output property and
+  # spills the complete lossless list to launched_runners.json.
+  yield cap_test(
+    'launched_runners_cap',
+    MAX_LAUNCHED_RUNNERS_PROPERTY + 1,
+    api.post_check(
+      check_launched_records, MAX_LAUNCHED_RUNNERS_PROPERTY + 1, truncated=True
+    ),
+    api.post_check(
+      post_process.HasLog, 'record launched runners', 'launched_runners.json'
+    ),
+    api.post_check(
+      post_process.PropertyEquals, 'launched_runners_truncated', True
+    ),
+    api.post_check(
+      post_process.StepTextEquals,
+      'record launched runners',
+      f'{MAX_LAUNCHED_RUNNERS_PROPERTY + 1} runners launched '
+      f'(output property truncated to {MAX_LAUNCHED_RUNNERS_PROPERTY}; '
+      'full list in launched_runners.json)',
+    ),
   )
 
   led_builds = [cq_build(1), cq_build(2), cq_build(3)]
