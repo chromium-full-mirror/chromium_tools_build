@@ -4,12 +4,16 @@
 
 # Folks primarily on the Chrome Browser Infra team.
 bpastene@chromium.org
-gatong@chromium.org
+wyeager@google.com
+
+# For APAC-time or Build-related reviews.
+jwata@google.com
+tikuta@chromium.org
+
+# Emeritus
 sshrimp@google.com
 
 # For reverts only
 agrieve@chromium.org
-# TODO: b/422005134 - Remove after granting O-O power to the TOK build team's oncallers.
-jwata@google.com
 
 per-file vpython.toml*=ovsienko@google.com
