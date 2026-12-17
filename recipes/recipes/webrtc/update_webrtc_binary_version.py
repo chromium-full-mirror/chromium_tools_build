@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 
+from recipe_engine import post_process
 from recipe_engine.recipe_api import RecipeScriptApi
 from recipe_engine.recipe_test_api import RecipeTestApi
 
@@ -18,6 +19,7 @@ from RECIPE_MODULES.recipe_engine import (
   buildbucket,
   context,
   json,
+  properties,
   step,
 )
 
@@ -32,6 +34,7 @@ class DEPS(RecipeScriptApi):
   gerrit: gerrit.API
   git: git.API
   json: json.API
+  properties: properties.API
   step: step.API
   webrtc: webrtc.API
 
@@ -40,16 +43,61 @@ class DEPS(RecipeScriptApi):
 class TEST_DEPS(RecipeTestApi):
   buildbucket: buildbucket.TEST_API
   json: json.TEST_API
+  properties: properties.TEST_API
 
 
 GERRIT_URL = 'https://webrtc-review.googlesource.com'
 GERRIT_PROJECT = 'src'
 
 
+def _validate_build_input(api: DEPS):
+  """Reject build inputs that could override the checked-out code.
+
+  This builder runs scripts from the checkout with privileged credentials, so
+  it must only ever run code from the tip of the main branch.
+  """
+  build_input = api.buildbucket.build.input
+  if build_input.gerrit_changes:
+    api.step.empty(
+      'invalid build input',
+      status=api.step.FAILURE,
+      step_text=(
+        'update_webrtc_binary_version does not support gerrit_changes.'
+      ),
+    )
+  gitiles_commit = api.buildbucket.gitiles_commit
+  if (
+    build_input.HasField('gitiles_commit')
+    or gitiles_commit.host
+    or gitiles_commit.project
+    or gitiles_commit.ref
+    or gitiles_commit.id
+  ):
+    api.step.empty(
+      'invalid build input',
+      status=api.step.FAILURE,
+      step_text=(
+        'update_webrtc_binary_version does not support gitiles_commit.'
+      ),
+    )
+  if api.properties.get('deps_revision_overrides'):
+    api.step.empty(
+      'invalid build input',
+      status=api.step.FAILURE,
+      step_text=(
+        'update_webrtc_binary_version does not support deps_revision_overrides.'
+      ),
+    )
+
+
 def RunSteps(api: DEPS):
+  _validate_build_input(api)
+
   api.gclient.set_config('webrtc')
   api.gclient.c.target_os.add('linux')
-  update_result = api.chromium_checkout.ensure_checkout()
+  update_result = api.chromium_checkout.ensure_checkout(
+    patch=False, ignore_input_commit=True
+  )
 
   source_dir = update_result.source_root.path
   with api.context(cwd=source_dir):
@@ -122,4 +170,53 @@ def GenTests(api: TEST_DEPS):
     api.override_step_data(
       'gerrit changes (2)', api.json.output([{'_number': '123'}])
     ),
+  )
+
+  yield api.test(
+    'gerrit_changes_rejected',
+    api.buildbucket.try_build(
+      project='webrtc',
+      git_repo='https://webrtc.googlesource.com/src',
+    ),
+    api.post_process(post_process.MustRun, 'invalid build input'),
+    api.post_process(
+      post_process.StepTextEquals,
+      'invalid build input',
+      'update_webrtc_binary_version does not support gerrit_changes.',
+    ),
+    api.post_process(post_process.DoesNotRun, 'Update WebRTC version'),
+    api.post_process(post_process.DropExpectation),
+    api.expect_status('FAILURE'),
+  )
+  yield api.test(
+    'gitiles_commit_rejected',
+    api.buildbucket.ci_build(
+      project='webrtc',
+      git_repo='https://webrtc.googlesource.com/src',
+      git_ref='refs/changes/12/12345/1',
+      revision='',
+    ),
+    api.post_process(post_process.MustRun, 'invalid build input'),
+    api.post_process(
+      post_process.StepTextEquals,
+      'invalid build input',
+      'update_webrtc_binary_version does not support gitiles_commit.',
+    ),
+    api.post_process(post_process.DoesNotRun, 'Update WebRTC version'),
+    api.post_process(post_process.DropExpectation),
+    api.expect_status('FAILURE'),
+  )
+  yield api.test(
+    'deps_revision_overrides_rejected',
+    base,
+    api.properties(deps_revision_overrides={'src': 'refs/changes/12/12345/1'}),
+    api.post_process(post_process.MustRun, 'invalid build input'),
+    api.post_process(
+      post_process.StepTextEquals,
+      'invalid build input',
+      'update_webrtc_binary_version does not support deps_revision_overrides.',
+    ),
+    api.post_process(post_process.DoesNotRun, 'Update WebRTC version'),
+    api.post_process(post_process.DropExpectation),
+    api.expect_status('FAILURE'),
   )
