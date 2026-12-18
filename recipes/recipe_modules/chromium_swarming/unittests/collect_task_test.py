@@ -379,6 +379,73 @@ class CollectTaskTest(unittest.TestCase):
       self.subprocess_calls,
     )
 
+  def test_drops_non_regular_entries(self):
+    outside_dir = os.path.join(self.temp_dir, 'outside_dir')
+    os.makedirs(outside_dir)
+    outside_file = os.path.join(outside_dir, 'secret.txt')
+    with open(outside_file, 'w') as f:
+      f.write('secret')
+
+    task_output_dir = os.path.join(self.temp_dir, 'task_output_dir')
+    shard0_dir = os.path.join(task_output_dir, '0')
+    os.makedirs(shard0_dir)
+    regular_file = os.path.join(shard0_dir, 'output.json')
+    with open(regular_file, 'w') as f:
+      f.write('{}')
+
+    file_symlink = os.path.join(shard0_dir, 'file_link')
+    os.symlink(outside_file, file_symlink)
+    dir_symlink = os.path.join(shard0_dir, 'dir_link')
+    os.symlink(outside_dir, dir_symlink)
+    broken_symlink = os.path.join(shard0_dir, 'broken_link')
+    os.symlink(os.path.join(self.temp_dir, 'missing'), broken_symlink)
+
+    summary_json = os.path.join(task_output_dir, 'summary.json')
+    build_props_json = os.path.join(self.temp_dir, 'build_properties.json')
+    output_json = os.path.join(self.temp_dir, 'output.json')
+    exit_code = collect_task.collect_task(
+      ['swarming.py'],
+      'merge.py',
+      self.merge_script_log,
+      build_props_json,
+      None,
+      task_output_dir,
+      output_json,
+      summary_json,
+    )
+
+    self.assertEqual(0, exit_code)
+    self.assertTrue(os.path.isfile(regular_file))
+    self.assertFalse(os.path.lexists(file_symlink))
+    self.assertFalse(os.path.lexists(dir_symlink))
+    self.assertFalse(os.path.lexists(broken_symlink))
+    self.assertTrue(os.path.isfile(outside_file))
+
+  def test_drop_non_regular_entries_windows_long_path_prefix(self):
+    walked_roots = []
+
+    def fake_walk(root, followlinks=False):
+      walked_roots.append((root, followlinks))
+      return []
+
+    with (
+      mock.patch.object(collect_task.sys, 'platform', 'win32'),
+      mock.patch('os.path.abspath', side_effect=lambda p: p),
+      mock.patch('os.walk', side_effect=fake_walk),
+    ):
+      collect_task.drop_non_regular_entries('C:\\b\\s\\w\\task_output_dir')
+      collect_task.drop_non_regular_entries(
+        '\\\\?\\C:\\b\\s\\w\\task_output_dir'
+      )
+
+    self.assertEqual(
+      [
+        ('\\\\?\\C:\\b\\s\\w\\task_output_dir', False),
+        ('\\\\?\\C:\\b\\s\\w\\task_output_dir', False),
+      ],
+      walked_roots,
+    )
+
 
 if __name__ == '__main__':
   unittest.main()

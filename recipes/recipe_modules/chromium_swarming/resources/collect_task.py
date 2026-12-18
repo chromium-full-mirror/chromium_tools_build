@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -33,6 +34,32 @@ def run_command_with_output(argv, stdoutfile, env=None, cwd=None):
     sys.stdout.write(reader.read())
     print('Command %r returned exit code %d' % (argv, process.returncode))
     return process.returncode
+
+
+def drop_non_regular_entries(root):
+  """Removes everything under |root| that is not a directory or a regular file.
+
+  The output tree of a shard is whatever the bot that ran the shard uploaded.
+  It can hold links (to any path on this machine) or other special files.
+  Nothing downstream needs them, and several consumers follow links.
+  """
+  if sys.platform == 'win32':
+    # Shards can write paths longer than MAX_PATH (eg: web test results). But
+    # Windows refuses to open those unless they have the "\\?\" prefix. So just
+    # walk the tree with it.
+    root = os.path.abspath(root)
+    if not root.startswith('\\\\?\\'):
+      root = '\\\\?\\' + root
+  for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    for name in list(dirnames) + filenames:
+      path = os.path.join(dirpath, name)
+      mode = os.lstat(path).st_mode
+      if stat.S_ISDIR(mode) or stat.S_ISREG(mode):
+        continue
+      logging.warning('Dropping non-regular entry of the task output: %r', path)
+      os.unlink(path)
+      if name in dirnames:
+        dirnames.remove(name)
 
 
 def collect_task(
@@ -107,6 +134,9 @@ def collect_task(
   collect_result = subprocess.call(collect_cmd)
   if collect_result != 0:
     logging.warning('collect_cmd had non-zero return code: %s', collect_result)
+
+  if os.path.isdir(task_output_dir):
+    drop_non_regular_entries(task_output_dir)
 
   task_output_dir_contents = []
   try:
