@@ -108,14 +108,14 @@ GERRIT_BATCH_SIZE = 100
 LOOKBACK_HOURS = 24
 # Stops reading a builder after this many consecutive ineligible CQ builds.
 MAX_BUILDER_SKIPS = 10
-# Initial ramp toward running 100% of weekday submitted CQ builds, keeping
-# android at 2 until crbug.com/594389600 lands.
-MAX_CONCURRENT_BUILDS = 16
+# Staged ramp on linux, win, and android (post-crbug.com/594389600); hold
+# mac at 4 until VirtualMac2,1 saturation is resolved.
+MAX_CONCURRENT_BUILDS = 64
 MAX_CONCURRENT_PER_OS = {
-  'linux': 6,
-  'win': 4,
+  'linux': 20,
+  'win': 10,
   'mac': 4,
-  'android': 2,
+  'android': 30,
 }
 # Fallback per-OS concurrency cap for unlisted OS pools.
 DEFAULT_MAX_CONCURRENT_PER_OS = 2
@@ -610,7 +610,7 @@ class _RunResults:
   runner_ids: dict[int, int | None]
   read_errors: list[int]
   skipped: list[int]
-  disabled_builders: list[str]
+  disabled_builders: set[str]
 
 
 def _run_runners(
@@ -630,7 +630,7 @@ def _run_runners(
   platforms = _builder_platforms(api, queued)
   active_os: dict[str, int] = {}
   builder_skips: dict[str, int] = {}
-  disabled_builders: list[str] = []
+  disabled_builders: set[str] = set()
   results: dict[int, int | None] = {}
   read_errors: list[int] = []
   skipped: list[int] = []
@@ -670,7 +670,7 @@ def _run_runners(
           skipped.append(cq_build.id)
           builder_skips[builder] = builder_skips.get(builder, 0) + 1
           if builder_skips[builder] == MAX_BUILDER_SKIPS:
-            disabled_builders.append(builder)
+            disabled_builders.add(builder)
             queued[:] = [b for b in queued if b.builder.builder != builder]
           continue
         builder_skips.pop(builder, None)
@@ -1111,6 +1111,7 @@ def GenTests(api: TEST_DEPS):
         '"value": "1"',
         '"key": "rts_complement_submitted"',
         '"value": "true"',
+        '"canOutliveParent": "NO"',
       ],
     ),
     api.post_check(
@@ -1133,66 +1134,62 @@ def GenTests(api: TEST_DEPS):
 
   # Per-OS caps come from MAX_CONCURRENT_PER_OS (chromeos and fuchsia map to
   # linux, ios to mac) with DEFAULT_MAX_CONCURRENT_PER_OS (2) for unlisted
-  # pools. 23 builders exceed every cap. Wave 1 hits MAX_CONCURRENT_BUILDS (16)
-  # with 2 android, 6 linux, 4 mac, 2 other and 2 win. Wave 2 reaches win's cap
-  # of 4 before win-e-rel waits behind other-c-rel.
+  # pools. The builders exceed every cap. Wave 1 fills MAX_CONCURRENT_BUILDS
+  # (the sum of MAX_CONCURRENT_PER_OS) with every OS at its cap except win,
+  # which gives up DEFAULT_MAX_CONCURRENT_PER_OS slots to the 'other' pool.
+  # Wave 2 reaches win's cap before the last win build waits behind
+  # other-c-rel.
+  assert MAX_CONCURRENT_BUILDS == sum(MAX_CONCURRENT_PER_OS.values())
+  assert DEFAULT_MAX_CONCURRENT_PER_OS == 2
+  android_cap = MAX_CONCURRENT_PER_OS['android']
+  linux_cap = MAX_CONCURRENT_PER_OS['linux']
+  mac_cap = MAX_CONCURRENT_PER_OS['mac']
+  win_cap = MAX_CONCURRENT_PER_OS['win']
+  assert android_cap > DEFAULT_MAX_CONCURRENT_PER_OS
+  assert linux_cap >= 3
+  assert win_cap > DEFAULT_MAX_CONCURRENT_PER_OS
+  win_wave1 = win_cap - DEFAULT_MAX_CONCURRENT_PER_OS
+  per_os_specs = [
+    *((f'android-{i:02d}-rel', 'android') for i in range(1, android_cap - 1)),
+    ('android-arm-rel', 'android'),
+    ('android-arm64-rel', 'android'),
+    ('android-x86-rel', 'android'),
+    ('custom-try-rel', 'linux'),
+    ('fuchsia-x64-cast-receiver-rel', 'fuchsia'),
+    ('ios-simulator', 'ios'),
+    *((f'linux-{i:02d}-rel', 'linux') for i in range(1, linux_cap - 1)),
+    ('linux-chromeos-rel', 'chromeos'),
+    *((f'mac-{i:02d}-rel', 'mac') for i in range(1, mac_cap + 1)),
+    ('other-a-rel', 'other'),
+    ('other-b-rel', 'other'),
+    ('other-c-rel', 'other'),
+    *((f'win-{i:02d}-rel', 'win') for i in range(1, win_cap + 2)),
+  ]
   per_os_builds = [
     cq_build(i, builder, target_platform=platform)
-    for i, (builder, platform) in enumerate(
-      [
-        ('android-arm-rel', 'android'),
-        ('android-arm64-rel', 'android'),
-        ('android-x86-rel', 'android'),
-        ('custom-try-rel', 'linux'),
-        ('fuchsia-x64-cast-receiver-rel', 'fuchsia'),
-        ('ios-simulator', 'ios'),
-        ('linux-a-rel', 'linux'),
-        ('linux-b-rel', 'linux'),
-        ('linux-c-rel', 'linux'),
-        ('linux-chromeos-rel', 'chromeos'),
-        ('linux-d-rel', 'linux'),
-        ('mac-a-rel', 'mac'),
-        ('mac-b-rel', 'mac'),
-        ('mac-c-rel', 'mac'),
-        ('mac-d-rel', 'mac'),
-        ('other-a-rel', 'other'),
-        ('other-b-rel', 'other'),
-        ('other-c-rel', 'other'),
-        ('win-a-rel', 'win'),
-        ('win-b-rel', 'win'),
-        ('win-c-rel', 'win'),
-        ('win-d-rel', 'win'),
-        ('win-e-rel', 'win'),
-      ],
-      1,
-    )
+    for i, (builder, platform) in enumerate(per_os_specs, 1)
   ]
   per_os_launch_order = [
-    # Wave 1.
+    # Wave 1: android, linux and mac at their caps, other-a/b, win_wave1 win.
+    *(f'android-{i:02d}-rel' for i in range(1, android_cap - 1)),
     'android-arm-rel',
     'android-arm64-rel',
     'custom-try-rel',
     'fuchsia-x64-cast-receiver-rel',
     'ios-simulator',
-    'linux-a-rel',
-    'linux-b-rel',
-    'linux-c-rel',
-    'linux-chromeos-rel',
-    'mac-a-rel',
-    'mac-b-rel',
-    'mac-c-rel',
+    *(f'linux-{i:02d}-rel' for i in range(1, linux_cap - 1)),
+    *(f'mac-{i:02d}-rel' for i in range(1, mac_cap)),
     'other-a-rel',
     'other-b-rel',
-    'win-a-rel',
-    'win-b-rel',
-    # Wave 2.
+    *(f'win-{i:02d}-rel' for i in range(1, win_wave1 + 1)),
+    # Wave 2: remaining builds; the last win build waits behind win's cap.
     'android-x86-rel',
-    'win-c-rel',
-    'linux-d-rel',
-    'win-d-rel',
-    'mac-d-rel',
+    f'win-{win_wave1 + 1:02d}-rel',
+    f'win-{win_wave1 + 2:02d}-rel',
+    'linux-chromeos-rel',
+    f'mac-{mac_cap:02d}-rel',
     'other-c-rel',
-    'win-e-rel',
+    f'win-{win_cap + 1:02d}-rel',
   ]
   per_os_by_builder = {b.builder.builder: b for b in per_os_builds}
   yield api.test(
@@ -1493,9 +1490,12 @@ def GenTests(api: TEST_DEPS):
   # Stops launching after MAX_READ_ERRORS Buildbucket get errors so an outage
   # doesn't burn through the whole queue.
   read_cap_builds = [cq_build(i) for i in range(1, MAX_READ_ERRORS + 3)]
-  # Build ID hash order leaves builds 5 and 20 unattempted after
-  # MAX_READ_ERRORS.
-  unattempted_read_ids = (5, 20)
+  unattempted_read_ids = tuple(
+    b.id
+    for b in sorted(
+      read_cap_builds, key=lambda b: hashlib.sha256(str(b.id).encode()).digest()
+    )[MAX_READ_ERRORS:]
+  )
   yield api.test(
     'read_error_cap',
     trigger_build,
@@ -1816,7 +1816,11 @@ def GenTests(api: TEST_DEPS):
   )
 
   # A cancel stops the trigger instead of skipping the CQ build.
-  for canceled_step in ('read CQ build', 'collect (attempt 1)'):
+  for canceled_step in (
+    'read CQ build',
+    'trigger (attempt 1)',
+    'collect (attempt 1)',
+  ):
     yield api.test(
       f'{canceled_step.split()[0]}_canceled',
       trigger_build,
