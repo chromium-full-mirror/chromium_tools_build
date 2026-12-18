@@ -1106,7 +1106,7 @@
       "[CACHE]/builder/src/third_party/ninja/ninja",
       "-C",
       "[CACHE]/builder/src/out/d773-linux-libfuzzer",
-      "target2"
+      "foo/bar:target2"
     ],
     "cwd": "[CACHE]/builder/src",
     "env": {
@@ -1231,7 +1231,7 @@
       "[CACHE]/builder/src/third_party/ninja/ninja",
       "-C",
       "[CACHE]/builder/src/out/d773-linux-libfuzzer",
-      "target2",
+      "foo/bar:target2",
       "-d",
       "explain",
       "-n"

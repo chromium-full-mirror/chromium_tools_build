@@ -252,7 +252,15 @@ def RunSteps(api: DEPS, properties):
     if properties.fuzz_engine == 'fuzzilli':
       # compile d8 to run fuzzilli fuzz tests
       targets = ['d8']
-      raw_result = api.chromium.compile(source_dir, build_dir, targets=targets)
+      # Compile the "<dir>:<name>" target of the GN label, which "mb check"
+      # can map to the label ("d8" is not in gn_isolate_map.pyl).
+      raw_result = api.chromium.compile(
+        source_dir,
+        build_dir,
+        targets=['v8:d8'],
+        builder_id=builder_id,
+        gn_check_generated=builder_config.gn_check_generated,
+      )
 
       if raw_result.status != common_pb.SUCCESS:
         return raw_result
@@ -355,7 +363,7 @@ def RunSteps(api: DEPS, properties):
 
       # Up until now we work in terms of GN labels so that we can use
       # api.filter.analyze above in the trybot case. We now convert the
-      # GN labels to ninja targets and pass them into compile.
+      # GN labels to output paths for the coverage and archive steps.
 
       gn_targets = targets
 
@@ -375,8 +383,7 @@ def RunSteps(api: DEPS, properties):
       targets.sort()  # Ensure stable order for tests.
 
       # For iOS, the target list from |api.gn.refs| is a list of paths like
-      # obj/.../XXX_fuzzer. The last part of the path is the target name to be
-      # compiled.
+      # obj/.../XXX_fuzzer. The last part of the path is the target name.
       if api.chromium.c.TARGET_PLATFORM == 'ios':
         targets = [api.path.basename(target) for target in targets]
 
@@ -385,10 +392,25 @@ def RunSteps(api: DEPS, properties):
       #
       # TODO(https://crbug.com/1477042): Define a static target that builds all
       # fuzzers for ClusterFuzz instead of dynamically generating it like this.
+      #
+      # Compile the "<dir>:<name>" targets of the GN labels, which "mb check"
+      # can map to the labels (the output paths in `targets` are not in
+      # gn_isolate_map.pyl). `targets` stays for the coverage and archive steps.
+      compile_targets = [label.removeprefix('//') for label in gn_targets]
+      # On iOS, the labels are the `*_fuzzer_executable` targets of the
+      # `*_fuzzer` ios_app_bundle; build the bundle.
+      if api.chromium.c.TARGET_PLATFORM == 'ios':
+        compile_targets = [
+          t.removesuffix('_executable') for t in compile_targets
+        ]
       raw_result = None
-      for target_batch in batched(targets):
+      for target_batch in batched(compile_targets):
         raw_result = api.chromium.compile(
-          source_dir, build_dir, targets=target_batch
+          source_dir,
+          build_dir,
+          targets=target_batch,
+          builder_id=builder_id,
+          gn_check_generated=builder_config.gn_check_generated,
         )
 
         if raw_result.status != common_pb.SUCCESS:
@@ -973,6 +995,52 @@ def GenTests(api: TEST_DEPS):
     generate_test(is_ios=True),
   )
 
+  ios_fuzzer = api.raw_io.output_text('//foo:bar_fuzzer_executable\n')
+  yield api.test(
+    'ios_compiles_app_bundles',
+    api.chromium_tests_builder_config.ci_build(
+      builder_group='chromium.fuzz',
+      builder='some-ci-bot',
+      builder_db=ctbc.BuilderDatabase.create(
+        {
+          'chromium.fuzz': {
+            'some-ci-bot': ctbc.BuilderSpec.create(
+              chromium_config='chromium',
+              gclient_config='chromium',
+              chromium_config_kwargs={
+                'TARGET_PLATFORM': 'ios',
+              },
+            ),
+          },
+        }
+      ),
+    ),
+    api.platform.name('mac'),
+    api.properties(
+      upload_bucket='chromium-browser-libfuzzer',
+      ios_targets_only=True,
+      archive_path='ios-release/libfuzzer-ios-release',
+    ),
+    api.step_data('calculate all_fuzzers', stdout=ios_fuzzer),
+    api.step_data('calculate ios_fuzzers', stdout=ios_fuzzer),
+    api.step_data(
+      'calculate no_clusterfuzz', stdout=api.raw_io.output_text('')
+    ),
+    api.step_data(
+      'list gn targets',
+      stdout=api.raw_io.output_text('obj/foo/bar_fuzzer_executable\n'),
+    ),
+    api.post_check(
+      post_process.StepCommandContains, 'compile', ['foo:bar_fuzzer']
+    ),
+    api.post_check(
+      post_process.StepCommandDoesNotContain,
+      'compile',
+      ['foo:bar_fuzzer_executable'],
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
   yield api.test(
     'android',
     api.chromium_tests_builder_config.ci_build(
@@ -1518,6 +1586,85 @@ def GenTests(api: TEST_DEPS):
     api.post_process(post_process.DropExpectation),
   )
 
+  def gn_check_generated_build(builder, platform):
+    return sum(
+      [
+        api.chromium_tests_builder_config.ci_build(
+          builder_group='chromium.fuzz',
+          builder=builder,
+          builder_db=ctbc.BuilderDatabase.create(
+            {
+              'chromium.fuzz': {
+                builder: ctbc.BuilderSpec.create(
+                  chromium_config='chromium',
+                  gclient_config='chromium',
+                  gn_check_generated=True,
+                ),
+              },
+            }
+          ),
+        ),
+        api.platform.name(platform),
+      ],
+      api.empty_test_data(),
+    )
+
+  yield api.test(
+    'gn_check_generated',
+    gn_check_generated_build('Libfuzzer Upload Mac ASan', 'mac'),
+    api.properties(
+      upload_bucket='chromium-browser-libfuzzer',
+      archive_path='mac-release/libfuzzer-mac-release',
+    ),
+    api.step_data(
+      'calculate all_fuzzers',
+      stdout=api.raw_io.output_text('//foo/bar:target1'),
+    ),
+    api.step_data('list gn targets', stdout=api.raw_io.output_text('target1')),
+    api.post_check(post_process.MustRun, 'compile'),
+    api.post_check(
+      post_process.StepCommandContains, 'compile', ['foo/bar:target1']
+    ),
+    api.post_check(
+      post_process.MustRun, 'check generated headers after compile'
+    ),
+    api.post_check(
+      post_process.StepCommandContains,
+      'check generated headers after compile',
+      ['foo/bar:target1'],
+    ),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'gn_check_generated_failure',
+    gn_check_generated_build('Libfuzzer Upload Mac ASan', 'mac'),
+    api.step_data(
+      'calculate all_fuzzers',
+      stdout=api.raw_io.output_text('//foo/bar:target1'),
+    ),
+    api.step_data('list gn targets', stdout=api.raw_io.output_text('target1')),
+    api.step_data('check generated headers after compile', retcode=1),
+    api.expect_status('FAILURE'),
+    api.post_check(post_process.DoesNotRun, 'zipping'),
+    api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+    'd8_gn_check_generated',
+    gn_check_generated_build('some-ci-bot', 'linux'),
+    api.properties(fuzz_engine='fuzzilli'),
+    api.step_data('check generated headers after compile', retcode=1),
+    api.post_check(post_process.StepCommandContains, 'compile', ['v8:d8']),
+    api.post_check(
+      post_process.StepCommandContains,
+      'check generated headers after compile',
+      ['v8:d8'],
+    ),
+    api.expect_status('FAILURE'),
+    api.post_process(post_process.DropExpectation),
+  )
+
   yield api.test(
     'compile_failure',
     api.chromium_tests_builder_config.ci_build(
@@ -1714,7 +1861,7 @@ def GenTests(api: TEST_DEPS):
 
   def check_win_cmdlines_under_limit(check, steps):
     listed_labels = []
-    compiled_outputs = []
+    compiled_labels = []
     for name, step_data in steps.items():
       if name.startswith('list gn targets') or name.startswith('compile'):
         check(len(' '.join(step_data.cmd)) <= win_cmdline_limit_with_headroom)
@@ -1723,13 +1870,13 @@ def GenTests(api: TEST_DEPS):
           arg for arg in step_data.cmd if arg.startswith('//')
         )
       if name == 'compile' or name.startswith('compile ('):
-        compiled_outputs.extend(
-          arg
+        compiled_labels.extend(
+          '//' + arg
           for arg in step_data.cmd
-          if arg.startswith('webnn_graph_impl_fuzzer_')
+          if arg.startswith('services/webnn:webnn_graph_impl_fuzzer_')
         )
     check(listed_labels == win_long_labels)
-    check(compiled_outputs == win_long_outputs)
+    check(compiled_labels == win_long_labels)
 
   yield api.test(
     'win_tryjob_long_target_names_fit_cmdline_limit',
@@ -1851,7 +1998,9 @@ def GenTests(api: TEST_DEPS):
         'Warning: is_asan is not defined\ntarget1\n'
       ),
     ),
-    api.post_check(post_process.StepCommandContains, 'compile', ['target1']),
+    api.post_check(
+      post_process.StepCommandContains, 'compile', ['foo/bar:target1']
+    ),
     api.post_check(
       post_process.StepCommandDoesNotContain,
       'compile',

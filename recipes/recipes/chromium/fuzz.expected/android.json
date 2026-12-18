@@ -829,9 +829,9 @@
       "[CACHE]/builder/src/third_party/ninja/ninja",
       "-C",
       "[CACHE]/builder/src/out/1826-some-ci-bot",
-      "fuzzer.exe",
-      "target1",
-      "target2"
+      "foo:fuzzer.exe",
+      "foo:target1",
+      "foo:target2"
     ],
     "cwd": "[CACHE]/builder/src",
     "env": {
@@ -956,9 +956,9 @@
       "[CACHE]/builder/src/third_party/ninja/ninja",
       "-C",
       "[CACHE]/builder/src/out/1826-some-ci-bot",
-      "fuzzer.exe",
-      "target1",
-      "target2",
+      "foo:fuzzer.exe",
+      "foo:target1",
+      "foo:target2",
       "-d",
       "explain",
       "-n"
