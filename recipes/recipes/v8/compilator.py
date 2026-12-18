@@ -4,14 +4,16 @@
 
 """Compilator recipe.
 
-Triggered by the orchestrator recipe to perform all
+Triggered by an orchestrator recipe to perform all
 check-out-related tasks: sync, hooks, compile, isolate and read all
 configs from check-out: MB for building and builders.pyl for testing.
 
 All properties needed by the orchestrator are returned at the end of the
 build: CAS digests and test configurations.
 
-The compilator is only used in a trybot setting.
+When triggered directly by CQ (LUCI CV) as a top-level build (compile-only
+CQ trybots), test spec loading, test isolation, and property emission are
+skipped.
 """
 
 import json
@@ -19,7 +21,13 @@ import json
 from PB.go.chromium.org.luci.buildbucket.proto import common as common_pb
 from PB.recipe_engine import result as result_pb2
 
-from recipe_engine.post_process import DropExpectation, SummaryMarkdown
+from recipe_engine.post_process import (
+  DoesNotRun,
+  DropExpectation,
+  MustRun,
+  StepCommandDoesNotContain,
+  SummaryMarkdown,
+)
 from recipe_engine.recipe_api import Property
 
 from dataclasses import dataclass
@@ -35,6 +43,7 @@ from RECIPE_MODULES.build import (
 )
 from RECIPE_MODULES.recipe_engine import (
   buildbucket,
+  cv,
   file,
   json as json_module,
   path,
@@ -49,6 +58,7 @@ class DEPS(RecipeScriptApi):
   buildbucket: buildbucket.API
   builder_group: builder_group.API
   chromium: chromium.API
+  cv: cv.API
   file: file.API
   json: json_module.API
   path: path.API
@@ -63,7 +73,9 @@ class DEPS(RecipeScriptApi):
 class TEST_DEPS(RecipeTestApi):
   buildbucket: buildbucket.TEST_API
   builder_group: builder_group.TEST_API
+  cv: cv.TEST_API
   json: json_module.TEST_API
+  path: path.TEST_API
   platform: platform.TEST_API
   runtime: runtime.TEST_API
   step: step.TEST_API
@@ -160,21 +172,26 @@ def compilator_steps(
   v8.set_gclient_custom_deps(custom_deps)
   v8.set_chromium_configs(clobber=False, default_targets=default_targets)
 
+  # CQ (LUCI CV) only triggers v8/compilator directly as a top-level build for
+  # compile-only trybots (cq_compile_only_properties in try_ng.star);
+  # orchestrated runs are scheduled as child builds without top-level CV.
+  compile_only = api.cv.active and api.cv.top_level
+
   with api.step.nest('initialization'):
     update_result = v8.checkout(revision)
     source_dir = update_result.source_root.path
     build_dir = api.v8.build_dir(source_dir)
-    api.v8_tests.set_up_swarming()
     api.v8.runhooks(source_dir, build_dir)
 
-    test_spec = read_test_spec(api, source_dir)
+    test_spec = None if compile_only else read_test_spec(api, source_dir)
 
   with api.step.nest('build'):
     compile_failure = v8.compile(source_dir, build_dir, test_spec)
     if compile_failure:
       return compile_failure
 
-  emit_compilator_properties(api, test_spec)
+  if not compile_only:
+    emit_compilator_properties(api, test_spec)
 
 
 def RunSteps(
@@ -205,7 +222,12 @@ def RunSteps(
 
 
 def GenTests(api: TEST_DEPS):
-  def test(name, builder_name='v8_foobar_compile_rel', status='SUCCESS'):
+  def test(
+    name,
+    builder_name='v8_foobar_compile_rel',
+    status='SUCCESS',
+    include_test_roots=True,
+  ):
     build_msg = api.buildbucket.try_build_message(
       project='v8',
       revision='deadbeef' * 5,
@@ -221,19 +243,23 @@ def GenTests(api: TEST_DEPS):
     api.buildbucket.update_backend_service_account(
       build_msg, 'v8-try-builder@chops-service-accounts.iam.gserviceaccount.com'
     )
-    return (
+    res = (
       api.test(name, status=status)
       + api.builder_group.for_current('tryserver.v8')
       + api.platform('linux', 64)
       + api.buildbucket.build(build_msg)
-      + api.v8.example_test_roots('test_checkout')
       + api.v8.hide_infra_steps()
     )
+    if include_test_roots:
+      res += api.v8.example_test_roots('test_checkout')
+    return res
 
   test_spec = json.dumps({'tests': [{'name': 'v8testing'}]}, indent=2)
 
   yield (
-    test('basic') + api.v8.test_spec_in_checkout('v8_foobar_rel', test_spec)
+    test('basic')
+    + api.cv(run_mode=api.cv.DRY_RUN, top_level=False)
+    + api.v8.test_spec_in_checkout('v8_foobar_rel', test_spec)
   )
 
   yield (
@@ -248,6 +274,31 @@ def GenTests(api: TEST_DEPS):
     + api.v8.example_test_roots('test_checkout')
     + api.v8.hide_infra_steps()
     + api.v8.test_spec_in_checkout('Random CI builder', test_spec)
+  )
+
+  yield (
+    test('standalone_cq', include_test_roots=False)
+    + api.cv(run_mode=api.cv.DRY_RUN)
+    + api.path.exists(
+      api.path.cache_dir.joinpath(
+        'builder', 'v8', 'infra', 'testing', 'builders.pyl'
+      )
+    )
+    + api.post_process(MustRun, 'build.compile')
+    + api.post_process(
+      StepCommandDoesNotContain,
+      'build.generate_build_files',
+      ['--swarming-targets-file'],
+    )
+    + api.post_process(
+      DoesNotRun,
+      'initialization.list test roots',
+      'initialization.read test spec (v8)',
+      'build.install infra/tools/luci/isolate',
+      'build.isolate tests',
+      'compilator properties',
+    )
+    + api.post_process(DropExpectation)
   )
 
   yield (
