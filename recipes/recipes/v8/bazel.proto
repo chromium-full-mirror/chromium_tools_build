@@ -1,0 +1,15 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+syntax = "proto3";
+
+package recipes.build.v8.bazel;
+
+message InputProperties {
+  // When true, keep Bazel's output_user_root in the per-builder cache across
+  // builds as long as the toolchain/DEPS stamp matches and the previous run
+  // shut down cleanly. If a warm build fails, the cache is clobbered and the
+  // build is retried once.
+  bool incremental_cache = 1;
+}
